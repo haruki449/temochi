@@ -8,11 +8,12 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 const CATS = [
-  { id: 'outer', name: 'アウター', h: 120 },
-  { id: 'tops', name: 'トップス', h: 130 },
-  { id: 'bottoms', name: 'ボトムス', h: 140 },
-  { id: 'shoes', name: '靴', h: 76 },
-  { id: 'acc', name: '小物', h: 70 },
+  // box: コーデ画面での配置 [左, 上, 幅, 高さ]（%）。al: 枠の中での寄せ方。z: 重なり順
+  { id: 'outer', name: 'アウター', box: [1, 3, 38, 42], al: 'center', z: 1 },
+  { id: 'tops', name: 'トップス', box: [25, 0, 50, 40], al: 'end', z: 3 },
+  { id: 'bottoms', name: 'ボトムス', box: [27, 36, 46, 47], al: 'start', z: 2 },
+  { id: 'shoes', name: '靴', box: [29, 83, 42, 16], al: 'start', z: 2 },
+  { id: 'acc', name: '小物', box: [76, 4, 23, 26], al: 'center', z: 1 },
 ];
 const catName = id => CATS.find(c => c.id === id)?.name ?? id;
 const SEASONS = ['春', '夏', '秋', '冬'];
@@ -155,22 +156,27 @@ async function removeBg(blob, onProg) {
   return fn(blob, { ...BG_CFG, progress: (k, cur, tot) => onProg?.(k, cur, tot) });
 }
 
+// AIで切り抜いた結果を、元写真と同じ大きさのキャンバスで返す（手直しで位置を合わせるため）
+async function autoCut(src, onProg) {
+  const out = await loadImg(await removeBg(await toBlob(src, 'image/jpeg', 0.92), onProg));
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  c.getContext('2d').drawImage(out, 0, 0, c.width, c.height);
+  return c;
+}
+// 切り抜き済みキャンバスから表示用の画像とサムネイルを作る
+async function finalize(c) {
+  const t = trim(c), big = toCanvas(t, 900), small = toCanvas(t, 320);
+  return { img: await toBlob(big), thumb: await toBlob(small), colors: detectColors(small) };
+}
 async function processFile(file, useBg, onProg) {
-  const im = await loadImg(file);
-  let c = toCanvas(im, 1280);
-  let bgDone = false;
+  const base = toCanvas(await loadImg(file), 1280);
+  let cut = null;
   if (useBg) {
-    try {
-      const out = await removeBg(await toBlob(c, 'image/jpeg', 0.92), onProg);
-      c = trim(toCanvas(await loadImg(out), 1280));
-      bgDone = true;
-    } catch (e) {
-      console.warn(e);
-      toast('背景を消せなかったので、元の写真で登録します');
-    }
+    try { cut = await autoCut(base, onProg); }
+    catch (e) { console.warn(e); toast('背景を消せなかったので、元の写真で登録します'); }
   }
-  const big = toCanvas(c, 900), small = toCanvas(c, 320);
-  return { img: await toBlob(big), thumb: await toBlob(small), colors: detectColors(small), bg: bgDone };
+  const fin = await finalize(cut || base);
+  return { ...fin, orig: await toBlob(base, 'image/webp', 0.9), cut: cut ? await toBlob(cut) : null };
 }
 
 // ---------- 画面切り替え ----------
@@ -286,7 +292,7 @@ async function addFiles(files) {
         if (String(k).startsWith('fetch') && tot) msg.textContent = `AIモデルを読み込み中… ${Math.round(cur / tot * 100)}%`;
         else if (String(k).startsWith('compute')) msg.textContent = `${files.length}枚中${n + 1}枚目の背景を消しています…`;
       });
-      const it = { id: uid(), name: '', cat, seasons, colors: r.colors, memo: '', created: Date.now() + n, worn: [], img: r.img, thumb: r.thumb };
+      const it = { id: uid(), name: '', cat, seasons, colors: r.colors, memo: '', created: Date.now() + n, worn: [], scale: 1, img: r.img, thumb: r.thumb, orig: r.orig, cut: r.cut };
       await put('items', it);
       items.push(it); added.push(it);
     } catch (e) {
@@ -303,21 +309,26 @@ async function addFiles(files) {
 // 服の編集
 function openEdit(id) {
   const it = byId(id); if (!it) return;
+  const sc = it.scale || 1;
   openSheet(`${head('服の詳細')}
     <div class="big"><img src="${imgUrl(it, true)}" alt=""></div>
+    <button class="btn field" id="eCut" style="width:100%">切り抜きを手直し（消しゴム・復元）</button>
     <div class="field"><label for="eName">名前</label><input type="text" id="eName" value="${esc(it.name)}" placeholder="${esc(catName(it.cat))}"></div>
     <div class="field"><span class="lb">種類</span>${radio('cat', it.cat)}</div>
     <div class="field"><span class="lb">色（自動判定。違えば直してください）</span>${colorToggles(it.colors || [])}</div>
     <div class="field"><span class="lb">季節（選ばなければ通年）</span>${toggles('seasons', SEASONS, it.seasons || [])}</div>
+    <div class="field"><label for="eScale">コーデ画面での大きさ <span id="eScaleV">${Math.round(sc * 100)}%</span></label><input type="range" id="eScale" min="0.5" max="1.3" step="0.05" value="${sc}"></div>
     <div class="field"><label for="eMemo">メモ</label><textarea id="eMemo" placeholder="買った店、サイズなど">${esc(it.memo)}</textarea></div>
     <p class="note field">着た回数 ${it.worn?.length || 0}回 · ${lastWornText(it)}</p>
     <div class="btns field"><button class="btn pri" id="eSave">保存</button><button class="btn" id="eWear">今日着た</button></div>
     <div class="btns"><button class="btn" id="eCoord">これでコーデを組む</button><button class="btn warn" id="eDel">削除</button></div>`);
-  const collect = () => ({ ...it, name: $('#eName').value.trim(), cat: groupVals('cat')[0] || it.cat, colors: groupVals('colors'), seasons: groupVals('seasons'), memo: $('#eMemo').value });
+  $('#eScale').oninput = e => { $('#eScaleV').textContent = Math.round(e.target.value * 100) + '%'; };
+  const collect = () => ({ ...it, name: $('#eName').value.trim(), cat: groupVals('cat')[0] || it.cat, colors: groupVals('colors'), seasons: groupVals('seasons'), memo: $('#eMemo').value, scale: Number($('#eScale').value) });
   const save = async v => { await put('items', v); Object.assign(it, v); render(); };
+  $('#eCut').onclick = async () => { await save(collect()); openCutout(it.id); };
   $('#eSave').onclick = async () => { await save(collect()); closeSheet(); toast('保存しました'); };
   $('#eWear').onclick = async () => { const v = collect(); if (v.worn.at(-1) !== today()) v.worn = [...v.worn, today()]; await save(v); closeSheet(); toast('今日着た服として記録しました'); };
-  $('#eCoord').onclick = async () => { await save(collect()); coord.sel[it.cat] = it.id; closeSheet(); show('coord'); };
+  $('#eCoord').onclick = async () => { await save(collect()); coord.sel[it.cat] = it.id; pref.set('sel', coord.sel); closeSheet(); show('coord'); };
   $('#eDel').onclick = async e => {
     if (!armed(e.currentTarget, 'もう一度押すと削除')) return;
     await del('items', it.id); items = items.filter(x => x !== it); dropUrls(it.id);
@@ -326,51 +337,171 @@ function openEdit(id) {
   };
 }
 
+// ---------- 切り抜きの手直し（消しゴム・復元） ----------
+async function openCutout(id) {
+  const it = byId(id); if (!it) return;
+  // 以前のバージョンで登録した服は元写真がないので、今の切り抜きを基準にする
+  const origBlob = it.orig || it.img;
+  const origImg = await loadImg(origBlob);
+  const baseImg = await loadImg(it.cut || origBlob);
+  const W = origImg.naturalWidth, H = origImg.naturalHeight;
+  const underUrl = URL.createObjectURL(origBlob);
+  const st = { mode: 'erase', size: pref.get('brush', 28), zoom: 1, undo: [], drawing: null };
+  openSheet(`${head('切り抜きを手直し')}
+    <div class="chips" data-group="mode" data-single>
+      <button type="button" class="chip" data-val="erase" aria-pressed="true">消しゴム</button>
+      <button type="button" class="chip" data-val="restore" aria-pressed="false">復元</button>
+      <button type="button" class="chip" data-val="move" aria-pressed="false">移動</button>
+    </div>
+    <div class="cutwrap" id="cutWrap"><div class="cutin" id="cutIn"><img id="cutUnder" src="${underUrl}" alt=""><canvas id="cutCv" width="${W}" height="${H}"></canvas></div><div class="brush" id="brush"></div></div>
+    <p class="note" id="cutHint">なぞった所を消します。拡大したときは「移動」で位置を動かせます。</p>
+    <div class="sliders">
+      <label>太さ<input type="range" id="cutSize" min="6" max="90" value="${st.size}"></label>
+      <label>拡大<input type="range" id="cutZoom" min="1" max="4" step="0.25" value="1"></label>
+    </div>
+    <div class="btns field"><button class="btn" id="cutUndo" disabled>1つ戻す</button><button class="btn" id="cutAi">AIで切り抜き直す</button></div>
+    <div class="btns"><button class="btn" id="cutBack">やめる</button><button class="btn pri" id="cutSave">保存</button></div>`);
+  const cv = $('#cutCv'), ctx = cv.getContext('2d', { willReadFrequently: true });
+  const wrap = $('#cutWrap'), inner = $('#cutIn'), under = $('#cutUnder'), brush = $('#brush');
+  ctx.drawImage(baseImg, 0, 0, W, H);
+  const HINT = { erase: 'なぞった所を消します。拡大したときは「移動」で位置を動かせます。', restore: '薄く見えている元の写真を、なぞった所だけ戻します。', move: '指で動かして、拡大した位置を変えられます。' };
+  const fit = () => {
+    const maxH = Math.min(window.innerHeight * 0.52, 520), w = Math.min(wrap.clientWidth, maxH * W / H);
+    inner.style.width = (w * st.zoom) + 'px';
+  };
+  const setMode = m => {
+    st.mode = m;
+    under.style.opacity = m === 'restore' ? '0.35' : '0';
+    cv.style.touchAction = m === 'move' ? 'auto' : 'none';
+    wrap.style.touchAction = m === 'move' ? 'auto' : 'none';
+    $('#cutHint').textContent = HINT[m];
+  };
+  fit(); setMode('erase');
+  $('[data-group=mode]', sheet).addEventListener('click', e => { const b = e.target.closest('[data-val]'); if (b) setMode(b.dataset.val); });
+  $('#cutSize').oninput = e => { st.size = Number(e.target.value); pref.set('brush', st.size); };
+  $('#cutZoom').oninput = e => {
+    const cx = (wrap.scrollLeft + wrap.clientWidth / 2) / inner.clientWidth, cy = (wrap.scrollTop + wrap.clientHeight / 2) / inner.clientHeight;
+    st.zoom = Number(e.target.value); fit();
+    wrap.scrollLeft = cx * inner.clientWidth - wrap.clientWidth / 2; wrap.scrollTop = cy * inner.clientHeight - wrap.clientHeight / 2;
+  };
+  const snapshot = () => { st.undo.push(ctx.getImageData(0, 0, W, H)); if (st.undo.length > 12) st.undo.shift(); $('#cutUndo').disabled = false; };
+  const toCv = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height, W / r.width]; };
+  const dab = (x, y, r) => {
+    ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (st.mode === 'erase') { ctx.globalCompositeOperation = 'destination-out'; ctx.fill(); }
+    else { ctx.clip(); ctx.drawImage(origImg, 0, 0, W, H); }
+    ctx.restore();
+  };
+  const showBrush = e => {
+    const r = wrap.getBoundingClientRect(), d = st.size;
+    brush.style.cssText = `display:block;width:${d}px;height:${d}px;left:${e.clientX - r.left - d / 2}px;top:${e.clientY - r.top - d / 2}px`;
+  };
+  cv.addEventListener('pointerdown', e => {
+    if (st.mode === 'move' || st.drawing) return;
+    e.preventDefault(); cv.setPointerCapture(e.pointerId);
+    snapshot();
+    const [x, y, k] = toCv(e); st.drawing = { id: e.pointerId, x, y };
+    dab(x, y, st.size / 2 * k); showBrush(e);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (st.mode !== 'move' && e.pointerType === 'mouse') showBrush(e);
+    if (!st.drawing || e.pointerId !== st.drawing.id) return;
+    const [x, y, k] = toCv(e), r = st.size / 2 * k, p = st.drawing;
+    const n = Math.max(1, Math.ceil(Math.hypot(x - p.x, y - p.y) / (r / 3)));
+    for (let i = 1; i <= n; i++) dab(p.x + (x - p.x) * i / n, p.y + (y - p.y) * i / n, r);
+    st.drawing = { id: p.id, x, y }; showBrush(e);
+  });
+  const end = e => { if (st.drawing && e.pointerId === st.drawing.id) { st.drawing = null; if (e.pointerType !== 'mouse') brush.style.display = 'none'; } };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  cv.addEventListener('pointerleave', () => { if (!st.drawing) brush.style.display = 'none'; });
+  $('#cutUndo').onclick = () => { const d = st.undo.pop(); if (d) ctx.putImageData(d, 0, 0); $('#cutUndo').disabled = !st.undo.length; };
+  $('#cutAi').onclick = async e => {
+    const b = e.currentTarget, label = b.textContent; b.disabled = true;
+    try {
+      const src = document.createElement('canvas'); src.width = W; src.height = H; src.getContext('2d').drawImage(origImg, 0, 0, W, H);
+      const out = await autoCut(src, (k, cur, tot) => { b.textContent = String(k).startsWith('fetch') && tot ? `AIモデル読み込み中 ${Math.round(cur / tot * 100)}%` : '切り抜き中…'; });
+      snapshot(); ctx.clearRect(0, 0, W, H); ctx.drawImage(out, 0, 0);
+    } catch (err) { console.warn(err); toast('AIで切り抜けませんでした。通信状態を確認してください'); }
+    b.textContent = label; b.disabled = false;
+  };
+  const leave = () => { URL.revokeObjectURL(underUrl); openEdit(it.id); };
+  $('#cutBack').onclick = leave;
+  $('#cutSave').onclick = async e => {
+    e.currentTarget.disabled = true;
+    const fin = await finalize(cv);
+    const v = { ...it, orig: origBlob, cut: await toBlob(cv), img: fin.img, thumb: fin.thumb };
+    await put('items', v); dropUrls(it.id); Object.assign(it, v);
+    render(); toast('切り抜きを保存しました'); leave();
+  };
+}
+
 // ---------- コーデ ----------
+// 服を人の形に重ねて表示し、段ごとに左右スワイプで切り替える
 const coord = { sel: pref.get('sel', {}), lock: {}, season: '' };
 const inSeason = i => !coord.season || !i.seasons?.length || i.seasons.includes(coord.season);
+// 重ね具合（トップスの裾とボトムスのウエストが重なる量、%）と裾イン
+const look = { ov: pref.get('ov', 10), tuck: pref.get('tuck', false) };
+function layout(c) {
+  const topH = 44, bTop = topH - look.ov, bH = 47;
+  switch (c.id) {
+    case 'tops': return { box: [25, 0, 50, topH], z: look.tuck ? 2 : 3 };
+    case 'bottoms': return { box: [27, bTop, 46, bH], z: look.tuck ? 3 : 2 };
+    case 'shoes': return { box: [29, Math.min(84, bTop + bH - 4), 42, 16], z: 1 };
+    default: return { box: c.box, z: c.z };
+  }
+}
+const boxStyle = c => { const { box: b, z } = layout(c); return `left:${b[0]}%;top:${b[1]}%;width:${b[2]}%;height:${b[3]}%;z-index:${z}`; };
+const applyLook = () => {
+  for (const el of $$('.lane[data-cat], .mb[data-cat]')) { const c = CATS.find(x => x.id === el.dataset.cat); if (c) el.style.cssText = boxStyle(c); }
+};
+const figImg = (i, c) => `<img class="al-${c.al}" src="${imgUrl(i, true)}" style="--s:${i.scale || 1}" alt="${esc(i.name || c.name)}" draggable="false">`;
+const laneCats = () => CATS.map(c => ({ ...c, list: items.filter(i => i.cat === c.id && inSeason(i)).sort((a, b) => b.created - a.created) })).filter(c => c.list.length);
 function renderCoord() {
   $('#coordSeason').innerHTML = ['', ...SEASONS].map(s => `<button class="chip" data-season="${s}" aria-pressed="${coord.season === s}">${s || '通年'}</button>`).join('');
   if (!items.length) {
-    $('#rows').innerHTML = `<div class="empty"><b>服を登録すると組み合わせを試せます</b>クローゼットの＋から追加してください。</div>`;
-    $('#palette').innerHTML = ''; return;
+    $('#stage').innerHTML = `<div class="empty"><b>服を登録すると組み合わせを試せます</b>クローゼットの＋から追加してください。</div>`;
+    $('#lanectl').innerHTML = ''; $('#palette').innerHTML = ''; return;
   }
-  $('#rows').innerHTML = CATS.map(c => {
-    const list = items.filter(i => i.cat === c.id && inSeason(i)).sort((a, b) => b.created - a.created);
-    if (!list.length) return '';
-    return `<div class="row" data-cat="${c.id}">
-      <div class="rowhead">${c.name}
-        <button class="mini" data-step="-1" aria-label="${c.name}の前の服">‹</button><button class="mini" data-step="1" aria-label="${c.name}の次の服">›</button>
-        <button class="mini lk" data-lock="${c.id}" aria-pressed="${!!coord.lock[c.id]}">${coord.lock[c.id] ? '固定中' : '固定'}</button></div>
-      <div class="sc" style="--h:${c.h}px">
-        <div class="sl" data-id=""><span class="none">なし</span></div>
-        ${list.map(i => `<div class="sl" data-id="${esc(i.id)}"><img src="${imgUrl(i)}" alt="${esc(i.name || c.name)}"></div>`).join('')}
-      </div></div>`;
-  }).join('');
-  for (const row of $$('.row')) {
-    const sc = $('.sc', row);
-    scrollToSel(row, false);
-    let t; sc.addEventListener('scroll', () => { clearTimeout(t); t = setTimeout(() => pickFromScroll(row), 90); }, { passive: true });
+  const cats = laneCats();
+  // まだ選んだことのない段は、トップス・ボトムス・靴だけ最初の服を入れておく
+  for (const c of cats) if (coord.sel[c.id] === undefined && ['tops', 'bottoms', 'shoes'].includes(c.id)) coord.sel[c.id] = c.list[0].id;
+  $('#stage').innerHTML = cats.map(c => `
+    <div class="lane" data-cat="${c.id}" style="${boxStyle(c)}" aria-label="${c.name}">
+      <div class="sl sl-${c.al}" data-id=""><span class="none">${c.name}なし</span></div>
+      ${c.list.map(i => `<div class="sl sl-${c.al}" data-id="${esc(i.id)}">${figImg(i, c)}</div>`).join('')}
+    </div>`).join('');
+  const LOCK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+  $('#lanectl').innerHTML = cats.map(c => `
+    <div class="lc" data-cat="${c.id}">
+      <span class="ln">${c.name}<small class="pos"></small></span>
+      <button class="mini" data-step="-1" aria-label="${c.name}の前の服">‹</button>
+      <button class="mini" data-step="1" aria-label="${c.name}の次の服">›</button>
+      <button class="mini lk" data-lock="${c.id}" aria-pressed="${!!coord.lock[c.id]}" aria-label="${c.name}を固定（シャッフルで変えない）">${LOCK}</button>
+    </div>`).join('');
+  $('#ov').value = look.ov; $('#tuck').setAttribute('aria-pressed', String(look.tuck));
+  for (const lane of $$('.lane')) {
+    scrollToSel(lane, false);
+    let t; lane.addEventListener('scroll', () => { clearTimeout(t); t = setTimeout(() => pickFromScroll(lane), 80); }, { passive: true });
   }
   renderPalette();
 }
-function slideOf(row) { const sc = $('.sc', row), id = coord.sel[row.dataset.cat] || ''; return $$('.sl', sc).find(s => s.dataset.id === id) || $('.sl', sc); }
-function scrollToSel(row, smooth) {
-  const sc = $('.sc', row), s = slideOf(row);
-  mark(row, s);
-  sc.scrollTo({ left: s.offsetLeft - (sc.clientWidth - s.clientWidth) / 2, behavior: smooth ? 'smooth' : 'instant' });
+const laneOf = cat => $(`.lane[data-cat="${cat}"]`);
+function slideOf(lane) { const id = coord.sel[lane.dataset.cat] || ''; return $$('.sl', lane).find(s => s.dataset.id === id) || $('.sl', lane); }
+function showPos(lane) {
+  const sl = $$('.sl', lane), i = sl.indexOf(slideOf(lane)), p = $(`.lc[data-cat="${lane.dataset.cat}"] .pos`);
+  if (p) p.textContent = i <= 0 ? 'なし' : `${i}/${sl.length - 1}`;
 }
-const mark = (row, s) => { for (const x of $$('.sl', row)) x.classList.toggle('on', x === s); };
-function pickFromScroll(row) {
-  const sc = $('.sc', row), mid = sc.scrollLeft + sc.clientWidth / 2;
-  let best, bd = Infinity;
-  for (const s of $$('.sl', sc)) { const d = Math.abs(s.offsetLeft + s.clientWidth / 2 - mid); if (d < bd) { bd = d; best = s; } }
+function scrollToSel(lane, smooth) {
+  lane.scrollTo({ left: slideOf(lane).offsetLeft, behavior: smooth ? 'smooth' : 'instant' });
+  showPos(lane);
+}
+function pickFromScroll(lane) {
+  const sl = $$('.sl', lane), best = sl[Math.round(lane.scrollLeft / lane.clientWidth)];
   if (!best) return;
-  mark(row, best);
-  const cat = row.dataset.cat;
-  if (best.dataset.id) coord.sel[cat] = best.dataset.id; else delete coord.sel[cat];
+  const cat = lane.dataset.cat;
+  coord.sel[cat] = best.dataset.id;
   pref.set('sel', coord.sel);
-  renderPalette();
+  showPos(lane); renderPalette();
 }
 function currentItems() { return CATS.map(c => byId(coord.sel[c.id])).filter(Boolean); }
 function renderPalette() {
@@ -387,11 +518,11 @@ function shuffle() {
     const list = items.filter(i => i.cat === c.id && inSeason(i));
     if (!list.length) continue;
     const optional = c.id === 'outer' || c.id === 'acc';
-    if (optional && Math.random() < 0.4) delete coord.sel[c.id];
+    if (optional && Math.random() < 0.4) coord.sel[c.id] = '';
     else coord.sel[c.id] = list[Math.floor(Math.random() * list.length)].id;
   }
   pref.set('sel', coord.sel);
-  for (const row of $$('.row')) scrollToSel(row, true);
+  for (const lane of $$('.lane')) scrollToSel(lane, true);
   renderPalette();
 }
 function sameOutfit(o) {
@@ -422,7 +553,7 @@ function openSaveOutfit() {
 }
 
 // ---------- 保存済みコーデ ----------
-const stack = o => CATS.map(c => byId(o.items[c.id])).filter(Boolean).map(i => `<img src="${imgUrl(i)}" alt="">`).join('');
+const stack = o => CATS.filter(c => byId(o.items[c.id])).map(c => `<div class="mb sl-${c.al}" data-cat="${c.id}" style="${boxStyle(c)}">${figImg(byId(o.items[c.id]), c)}</div>`).join('');
 function renderOutfits() {
   if (!outfits.length) { $('#olist').innerHTML = `<div class="empty" style="grid-column:1/-1"><b>保存したコーデはまだありません</b>コーデ画面で組み合わせを作って「保存」を押してください。</div>`; return; }
   $('#olist').innerHTML = [...outfits].sort((a, b) => b.created - a.created).map(o => `
@@ -435,11 +566,11 @@ function renderOutfits() {
 function openOutfit(id) {
   const o = outfits.find(x => x.id === id); if (!o) return;
   openSheet(`${head(esc(o.name))}
-    <div class="ostack" style="aspect-ratio:auto;height:340px;margin-bottom:14px">${stack(o)}</div>
+    <div class="ostack" style="max-width:300px;margin:0 auto 14px">${stack(o)}</div>
     <div class="field"><label for="oName">名前</label><input type="text" id="oName" value="${esc(o.name)}"></div>
     <div class="btns field"><button class="btn pri" id="oOpen">コーデ画面で開く</button><button class="btn" id="oRename">名前を保存</button></div>
     <div class="btns"><button class="btn warn" id="oDel">削除</button></div>`);
-  $('#oOpen').onclick = () => { coord.sel = { ...o.items }; for (const k in coord.sel) if (!byId(coord.sel[k])) delete coord.sel[k]; coord.season = ''; pref.set('sel', coord.sel); closeSheet(); show('coord'); };
+  $('#oOpen').onclick = () => { coord.sel = Object.fromEntries(CATS.map(c => [c.id, byId(o.items[c.id]) ? o.items[c.id] : ''])); coord.season = ''; pref.set('sel', coord.sel); closeSheet(); show('coord'); };
   $('#oRename').onclick = async () => { o.name = $('#oName').value.trim() || o.name; await put('outfits', o); closeSheet(); render(); toast('保存しました'); };
   $('#oDel').onclick = async e => { if (!armed(e.currentTarget, 'もう一度押すと削除')) return; await del('outfits', o.id); outfits = outfits.filter(x => x !== o); closeSheet(); render(); toast('削除しました'); };
 }
@@ -453,12 +584,13 @@ async function renderSettings() {
     $('#usage').textContent = `使用中 ${(e.usage / 1048576).toFixed(1)}MB（服 ${items.length}着・コーデ ${outfits.length}件）${p ? ' · 消されにくい設定済み' : ''}`;
   } catch { $('#usage').textContent = `服 ${items.length}着・コーデ ${outfits.length}件`; }
 }
+const BLOB_KEYS = ['img', 'thumb', 'orig', 'cut'];
 const blobToData = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
 const dataToBlob = d => fetch(d).then(r => r.blob());
 async function exportAll() {
   toast('書き出し中…');
   const its = [];
-  for (const i of items) its.push({ ...i, img: await blobToData(i.img), thumb: await blobToData(i.thumb) });
+  for (const i of items) { const o = { ...i }; for (const k of BLOB_KEYS) if (o[k]) o[k] = await blobToData(o[k]); its.push(o); }
   const blob = new Blob([JSON.stringify({ app: 'temochi', v: 1, exported: new Date().toISOString(), items: its, outfits })], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `temochi-${today()}.json`;
   document.body.append(a); a.click(); a.remove();
@@ -470,7 +602,7 @@ async function importAll(file) {
     if (j.app !== 'temochi') throw new Error('てもちの書き出しファイルではありません');
     let n = 0;
     for (const i of j.items || []) {
-      const it = { ...i, img: await dataToBlob(i.img), thumb: await dataToBlob(i.thumb) };
+      const it = { ...i }; for (const k of BLOB_KEYS) if (it[k]) it[k] = await dataToBlob(it[k]);
       dropUrls(it.id); await put('items', it); n++;
     }
     for (const o of j.outfits || []) await put('outfits', o);
@@ -486,17 +618,20 @@ for (const [id, k] of [['fColor', 'color'], ['fSeason', 'season'], ['fSort', 'so
 $('#grid').addEventListener('click', e => { const c = e.target.closest('[data-id]'); if (c) openEdit(c.dataset.id); });
 $('#olist').addEventListener('click', e => { const c = e.target.closest('[data-oid]'); if (c) openOutfit(c.dataset.oid); });
 $('#coordSeason').addEventListener('click', e => { const b = e.target.closest('[data-season]'); if (b) { coord.season = b.dataset.season; renderCoord(); } });
-$('#rows').addEventListener('click', e => {
+$('#lanectl').addEventListener('click', e => {
   const l = e.target.closest('[data-lock]');
-  if (l) { const c = l.dataset.lock; coord.lock[c] = !coord.lock[c]; l.setAttribute('aria-pressed', String(coord.lock[c])); l.textContent = coord.lock[c] ? '固定中' : '固定'; return; }
+  if (l) { const c = l.dataset.lock; coord.lock[c] = !coord.lock[c]; l.setAttribute('aria-pressed', String(coord.lock[c])); toast(coord.lock[c] ? `${catName(c)}を固定しました（シャッフルで変わりません）` : `${catName(c)}の固定を外しました`); return; }
   const s = e.target.closest('[data-step]');
   if (s) {
-    const row = s.closest('.row'), sl = $$('.sl', row), i = sl.indexOf(slideOf(row));
+    const cat = s.closest('.lc').dataset.cat, lane = laneOf(cat); if (!lane) return;
+    const sl = $$('.sl', lane), i = sl.indexOf(slideOf(lane));
     const nx = sl[(i + Number(s.dataset.step) + sl.length) % sl.length];
-    if (nx.dataset.id) coord.sel[row.dataset.cat] = nx.dataset.id; else delete coord.sel[row.dataset.cat];
-    pref.set('sel', coord.sel); scrollToSel(row, true); renderPalette();
+    coord.sel[cat] = nx.dataset.id;
+    pref.set('sel', coord.sel); scrollToSel(lane, true); renderPalette();
   }
 });
+$('#ov').oninput = e => { look.ov = Number(e.target.value); pref.set('ov', look.ov); applyLook(); };
+$('#tuck').onclick = e => { look.tuck = !look.tuck; pref.set('tuck', look.tuck); e.currentTarget.setAttribute('aria-pressed', String(look.tuck)); applyLook(); };
 $('#shuffle').onclick = shuffle;
 $('#saveOutfit').onclick = openSaveOutfit;
 $('#wearCoord').onclick = wearCoord;
@@ -526,8 +661,8 @@ $('#wipe').onclick = async e => {
 };
 document.addEventListener('keydown', e => {
   if (view !== 'coord' || sheet.open || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-  const row = document.activeElement?.closest?.('.row') || $('.row'); if (!row) return;
-  $(`[data-step="${e.key === 'ArrowLeft' ? -1 : 1}"]`, row).click();
+  const lc = document.activeElement?.closest?.('.lc') || $('.lc[data-cat="tops"]') || $('.lc'); if (!lc) return;
+  $(`[data-step="${e.key === 'ArrowLeft' ? -1 : 1}"]`, lc).click();
 });
 
 // ---------- 起動 ----------

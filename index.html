@@ -63,26 +63,43 @@ textarea{min-height:72px;resize:vertical}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
 .btns .btn{flex:1 1 0}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-/* コーデ */
-.season{margin-bottom:4px}
-.rows{display:flex;flex-direction:column;gap:2px}
-.row{position:relative}
-.rowhead{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--sub);height:26px}
-.rowhead .lk{margin-left:auto}
-.mini{border:0;background:none;min-width:36px;min-height:26px;color:var(--sub);font-size:13px;border-radius:8px}
+/* コーデ：一人分の姿として重ねて見せる */
+.stage{position:relative;width:100%;height:min(calc((100vw - 32px)*1.32),62vh,700px);margin:0 auto;border-radius:18px;overflow:hidden;
+ background:radial-gradient(60% 8% at 50% 97%,rgba(0,0,0,.10),transparent 70%),var(--card)}
+.stage .empty{position:absolute;inset:0;display:grid;place-content:center}
+.lane{position:absolute;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
+.lane::-webkit-scrollbar{display:none}
+.sl{flex:0 0 100%;height:100%;display:flex;justify-content:center;scroll-snap-align:start;scroll-snap-stop:always}
+.sl-end{align-items:flex-end}.sl-start{align-items:flex-start}.sl-center{align-items:center}
+.sl img,.mb img{max-width:100%;max-height:100%;object-fit:contain;transform:scale(var(--s,1));user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;filter:drop-shadow(0 3px 4px rgba(0,0,0,.16))}
+img.al-end{transform-origin:50% 100%}img.al-start{transform-origin:50% 0}img.al-center{transform-origin:50% 50%}
+.sl .none{align-self:center;font-size:12px;color:var(--sub);opacity:.55;border:1px dashed var(--line);border-radius:8px;padding:3px 8px;white-space:nowrap}
+.lanectl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px;margin-top:8px}
+.lc{display:flex;align-items:center;font-size:13px;color:var(--sub)}
+.lc .ln{flex:1;line-height:1.2;white-space:nowrap;overflow:hidden}
+.lc .pos{display:block;font-size:12px;color:var(--ink);font-variant-numeric:tabular-nums}
+.mini{border:0;background:none;min-width:36px;min-height:42px;color:var(--sub);font-size:18px;border-radius:8px;display:grid;place-items:center}
 .mini[aria-pressed=true]{color:var(--acc);font-weight:700}
-.sc{position:relative;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;padding:0 22%;background:var(--card);border-radius:14px}
-.sc::-webkit-scrollbar{display:none}
-.sl{flex:0 0 56%;scroll-snap-align:center;height:var(--h);display:grid;place-items:center;padding:6px;opacity:.28;transform:scale(.82);transition:opacity .2s,transform .2s}
-.sl.on{opacity:1;transform:none}
-.sl img{max-width:100%;max-height:100%;object-fit:contain;filter:drop-shadow(0 4px 5px rgba(0,0,0,.2))}
-.sl .none{font-size:13px;color:var(--sub);border:1px dashed var(--line);border-radius:10px;padding:6px 12px}
-.palette{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--sub);min-height:30px;margin:10px 0}
+.look{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--sub);margin:4px 0}
+.look input{flex:1;accent-color:var(--acc);height:32px}
+.look label{white-space:nowrap}
+.palette{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--sub);min-height:30px;margin:6px 0}
 .coordbar{position:sticky;bottom:calc(var(--sab) + 66px);background:var(--bg);padding:8px 0 4px}
 /* 保存済み */
 .olist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.ostack{background:var(--card);border-radius:14px;padding:8px;display:flex;flex-direction:column;align-items:center;aspect-ratio:3/4;justify-content:center;gap:2px;overflow:hidden}
-.ostack img{max-width:80%;min-height:0;flex:1 1 0;object-fit:contain}
+.ostack{position:relative;background:var(--card);border-radius:14px;aspect-ratio:3/4;overflow:hidden}
+.ostack>.note{position:absolute;inset:0;display:grid;place-items:center}
+.mb{position:absolute;display:flex;justify-content:center}
+/* 切り抜きの手直し */
+.cutwrap{position:relative;overflow:auto;max-height:56vh;border-radius:12px;margin:4px 0 6px;
+ background:repeating-conic-gradient(#d9d9d9 0 25%,#fff 0 50%) 0 0/16px 16px}
+.cutin{position:relative;margin:0 auto}
+.cutin canvas,.cutin img{display:block;width:100%;height:auto}
+.cutin img{position:absolute;inset:0;opacity:0;pointer-events:none}
+.cutin canvas{position:relative}
+.brush{display:none;position:absolute;border:2px solid var(--acc);border-radius:50%;pointer-events:none;box-shadow:0 0 0 1px #fff}
+.sliders{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0 14px;font-size:13px;color:var(--sub)}
+.sliders input,.field input[type=range]{width:100%;accent-color:var(--acc);height:32px}
 /* シート */
 dialog.sheet{border:0;padding:0;margin:auto auto 0;width:100%;max-width:560px;max-height:92vh;border-radius:20px 20px 0 0;background:var(--bg);color:var(--ink);overflow:auto}
 dialog.sheet::backdrop{background:rgba(0,0,0,.45)}
@@ -124,7 +141,9 @@ dialog.sheet::backdrop{background:rgba(0,0,0,.45)}
 
   <section class="view" id="v-coord" hidden>
     <div class="chips season" id="coordSeason"></div>
-    <div class="rows" id="rows"></div>
+    <div class="stage" id="stage"></div>
+    <div class="lanectl" id="lanectl"></div>
+    <div class="look"><label for="ov">重ね具合</label><input type="range" id="ov" min="0" max="20" step="1"><button class="chip" id="tuck" aria-pressed="false">裾をイン</button></div>
     <div class="palette" id="palette"></div>
     <div class="coordbar btns">
       <button class="btn" id="shuffle">シャッフル</button>
