@@ -108,6 +108,7 @@ dialog.sheet::backdrop{background:rgba(0,0,0,.45)}
 .prog{height:8px;background:var(--card);border-radius:4px;overflow:hidden;margin:8px 0}
 .prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
 .note{font-size:13px;color:var(--sub)}
+.measured{margin:0 0 6px;font-size:15px;font-weight:600}
 details.note summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
 .set{border-bottom:1px solid var(--line);padding:14px 0}
 .set h3{font-size:16px;margin:0 0 4px}
@@ -158,6 +159,11 @@ details.note summary{cursor:pointer;min-height:36px;display:flex;align-items:cen
       <p class="note">端末の中のAIで処理します。写真は外部に送られません。初回だけAIモデル（約40MB）を読み込みます。</p>
       <button class="btn" id="preload">AIモデルを先に取得（オフライン用）</button>
       <div class="prog" id="preProg" hidden><i></i></div>
+    </div>
+    <div class="set">
+      <h3>実寸を測る（計測マーカー）</h3>
+      <p class="note">マーカーを印刷して服の横に置き、真上から撮ると、着丈や身幅をcmで自動で測ります。コーデ画面も実寸で表示されます。</p>
+      <a class="btn" href="marker.html" style="display:grid;place-items:center;text-decoration:none">マーカーを印刷する</a>
     </div>
     <div class="set">
       <h3>保存容量</h3>
