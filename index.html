@@ -63,17 +63,11 @@ textarea{min-height:72px;resize:vertical}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
 .btns .btn{flex:1 1 0}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-/* コーデ：一人分の姿として重ねて見せる */
-.stage{position:relative;width:100%;height:min(calc((100vw - 32px)*1.32),62vh,700px);margin:0 auto;border-radius:18px;overflow:hidden;
- background:radial-gradient(60% 8% at 50% 97%,rgba(0,0,0,.10),transparent 70%),var(--card)}
+/* コーデ：実寸で一人分の姿として重ねて見せる */
+.stage{position:relative;aspect-ratio:3/4;width:min(100%,calc(62vh * .75));margin:0 auto;border-radius:18px;overflow:hidden;touch-action:pan-y;user-select:none;-webkit-user-select:none;
+ background:radial-gradient(40% 5% at 50% 96%,rgba(0,0,0,.10),transparent 70%),var(--card)}
 .stage .empty{position:absolute;inset:0;display:grid;place-content:center}
-.lane{position:absolute;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
-.lane::-webkit-scrollbar{display:none}
-.sl{flex:0 0 100%;height:100%;display:flex;justify-content:center;scroll-snap-align:start;scroll-snap-stop:always}
-.sl-end{align-items:flex-end}.sl-start{align-items:flex-start}.sl-center{align-items:center}
-.sl img,.mb img{max-width:100%;max-height:100%;object-fit:contain;transform:scale(var(--s,1));user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;filter:drop-shadow(0 3px 4px rgba(0,0,0,.16))}
-img.al-end{transform-origin:50% 100%}img.al-start{transform-origin:50% 0}img.al-center{transform-origin:50% 50%}
-.sl .none{align-self:center;font-size:12px;color:var(--sub);opacity:.55;border:1px dashed var(--line);border-radius:8px;padding:3px 8px;white-space:nowrap}
+.fig{position:absolute;max-width:none;pointer-events:none;-webkit-user-drag:none;filter:drop-shadow(0 3px 4px rgba(0,0,0,.16))}
 .lanectl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px;margin-top:8px}
 .lc{display:flex;align-items:center;font-size:13px;color:var(--sub)}
 .lc .ln{flex:1;line-height:1.2;white-space:nowrap;overflow:hidden}
@@ -89,7 +83,6 @@ img.al-end{transform-origin:50% 100%}img.al-start{transform-origin:50% 0}img.al-
 .olist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .ostack{position:relative;background:var(--card);border-radius:14px;aspect-ratio:3/4;overflow:hidden}
 .ostack>.note{position:absolute;inset:0;display:grid;place-items:center}
-.mb{position:absolute;display:flex;justify-content:center}
 /* 切り抜きの手直し */
 .cutwrap{position:relative;overflow:auto;max-height:56vh;border-radius:12px;margin:4px 0 6px;
  background:repeating-conic-gradient(#d9d9d9 0 25%,#fff 0 50%) 0 0/16px 16px}
@@ -115,6 +108,7 @@ dialog.sheet::backdrop{background:rgba(0,0,0,.45)}
 .prog{height:8px;background:var(--card);border-radius:4px;overflow:hidden;margin:8px 0}
 .prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
 .note{font-size:13px;color:var(--sub)}
+details.note summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
 .set{border-bottom:1px solid var(--line);padding:14px 0}
 .set h3{font-size:16px;margin:0 0 4px}
 .toast{position:fixed;left:50%;bottom:calc(var(--sab) + 140px);transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:.25s;z-index:50;max-width:90vw}
@@ -142,6 +136,7 @@ dialog.sheet::backdrop{background:rgba(0,0,0,.45)}
   <section class="view" id="v-coord" hidden>
     <div class="chips season" id="coordSeason"></div>
     <div class="stage" id="stage"></div>
+    <p class="note" style="text-align:center;margin:6px 0 0">服の上を左右にスワイプして切り替え</p>
     <div class="lanectl" id="lanectl"></div>
     <div class="look"><label for="ov">重ね具合</label><input type="range" id="ov" min="0" max="20" step="1"><button class="chip" id="tuck" aria-pressed="false">裾をイン</button></div>
     <div class="palette" id="palette"></div>

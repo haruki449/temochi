@@ -163,10 +163,29 @@ async function autoCut(src, onProg) {
   c.getContext('2d').drawImage(out, 0, 0, c.width, c.height);
   return c;
 }
+// 写真の中の服本体の範囲と中心を測る（ハンガーのフックや垂れたタグのような細い部分は除く）
+const DEF_LEN = { outer: 75, tops: 68, bottoms: 100, shoes: 27, acc: 30 };
+function measure(c) {
+  const N = 256, k = Math.min(1, N / Math.max(c.width, c.height));
+  const w = Math.max(1, Math.round(c.width * k)), h = Math.max(1, Math.round(c.height * k));
+  const s = document.createElement('canvas'); s.width = w; s.height = h;
+  const x = s.getContext('2d', { willReadFrequently: true }); x.drawImage(c, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data;
+  const rows = new Array(h).fill(0), cols = new Array(w).fill(0);
+  for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) if (d[(y * w + xx) * 4 + 3] > 100) { rows[y]++; cols[xx]++; }
+  const rmax = Math.max(...rows), cmax = Math.max(...cols), a = c.width / c.height;
+  if (!rmax) return { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a };
+  const thick = v => v > rmax * 0.25;
+  const y0 = rows.findIndex(thick), y1 = h - 1 - [...rows].reverse().findIndex(thick);
+  const x0 = cols.findIndex(v => v > cmax * 0.2), x1 = w - 1 - [...cols].reverse().findIndex(v => v > cmax * 0.2);
+  let sx = 0, n = 0;
+  for (let y = y0; y <= y1; y++) if (thick(rows[y])) for (let xx = 0; xx < w; xx++) if (d[(y * w + xx) * 4 + 3] > 100) { sx += xx; n++; }
+  return { y0: y0 / h, y1: (y1 + 1) / h, x0: x0 / w, x1: (x1 + 1) / w, cx: n ? (sx / n + 0.5) / w : 0.5, a };
+}
 // 切り抜き済みキャンバスから表示用の画像とサムネイルを作る
 async function finalize(c) {
   const t = trim(c), big = toCanvas(t, 900), small = toCanvas(t, 320);
-  return { img: await toBlob(big), thumb: await toBlob(small), colors: detectColors(small) };
+  return { img: await toBlob(big), thumb: await toBlob(small), colors: detectColors(small), m: measure(t) };
 }
 async function processFile(file, useBg, onProg) {
   const base = toCanvas(await loadImg(file), 1280);
@@ -292,7 +311,7 @@ async function addFiles(files) {
         if (String(k).startsWith('fetch') && tot) msg.textContent = `AIモデルを読み込み中… ${Math.round(cur / tot * 100)}%`;
         else if (String(k).startsWith('compute')) msg.textContent = `${files.length}枚中${n + 1}枚目の背景を消しています…`;
       });
-      const it = { id: uid(), name: '', cat, seasons, colors: r.colors, memo: '', created: Date.now() + n, worn: [], scale: 1, img: r.img, thumb: r.thumb, orig: r.orig, cut: r.cut };
+      const it = { id: uid(), name: '', cat, seasons, colors: r.colors, memo: '', created: Date.now() + n, worn: [], len: 0, m: r.m, img: r.img, thumb: r.thumb, orig: r.orig, cut: r.cut };
       await put('items', it);
       items.push(it); added.push(it);
     } catch (e) {
@@ -306,10 +325,21 @@ async function addFiles(files) {
   else { closeSheet(); if (added.length) toast(`${added.length}着を登録しました`); }
 }
 
+// 丈の選択肢（標準の長さに掛ける倍率）。測らなくても選ぶだけで済むように
+const SIZE_OPTS = {
+  outer: [['短め', 0.85], ['普通', 1], ['長め', 1.25]],
+  tops: [['短め', 0.88], ['普通', 1], ['長め', 1.12]],
+  bottoms: [['ショート', 0.5], ['短め', 0.88], ['普通', 1], ['長め', 1.06]],
+  shoes: [['小さめ', 0.93], ['普通', 1], ['大きめ', 1.07]],
+  acc: [['小さめ', 0.7], ['普通', 1], ['大きめ', 1.4]],
+};
+const sizeChips = (cat, len) => {
+  const cur = len || DEF_LEN[cat];
+  return `<div class="chips" data-group="size" data-single>${SIZE_OPTS[cat].map(([n, f]) => { const v = Math.round(DEF_LEN[cat] * f * 2) / 2; return `<button type="button" class="chip" data-val="${v}" aria-pressed="${Math.abs(v - cur) < 0.6}">${n}</button>`; }).join('')}</div>`;
+};
 // 服の編集
 function openEdit(id) {
   const it = byId(id); if (!it) return;
-  const sc = it.scale || 1;
   openSheet(`${head('服の詳細')}
     <div class="big"><img src="${imgUrl(it, true)}" alt=""></div>
     <button class="btn field" id="eCut" style="width:100%">切り抜きを手直し（消しゴム・復元）</button>
@@ -317,13 +347,19 @@ function openEdit(id) {
     <div class="field"><span class="lb">種類</span>${radio('cat', it.cat)}</div>
     <div class="field"><span class="lb">色（自動判定。違えば直してください）</span>${colorToggles(it.colors || [])}</div>
     <div class="field"><span class="lb">季節（選ばなければ通年）</span>${toggles('seasons', SEASONS, it.seasons || [])}</div>
-    <div class="field"><label for="eScale">コーデ画面での大きさ <span id="eScaleV">${Math.round(sc * 100)}%</span></label><input type="range" id="eScale" min="0.5" max="1.3" step="0.05" value="${sc}"></div>
+    <div class="field"><span class="lb">丈・大きさ（コーデ画面で使います）</span><div id="eSizeBox">${sizeChips(it.cat, it.len)}</div>
+      <details class="note"><summary>cmで細かく指定する</summary>
+        <input type="number" inputmode="decimal" id="eLen" min="1" max="300" step="0.5" value="${it.len || ''}" placeholder="例 ${DEF_LEN[it.cat]}" style="margin-top:6px">
+        <p>トップス・アウターは着丈（襟の付け根から裾）、ボトムスは総丈、靴はサイズ。</p></details></div>
     <div class="field"><label for="eMemo">メモ</label><textarea id="eMemo" placeholder="買った店、サイズなど">${esc(it.memo)}</textarea></div>
     <p class="note field">着た回数 ${it.worn?.length || 0}回 · ${lastWornText(it)}</p>
     <div class="btns field"><button class="btn pri" id="eSave">保存</button><button class="btn" id="eWear">今日着た</button></div>
     <div class="btns"><button class="btn" id="eCoord">これでコーデを組む</button><button class="btn warn" id="eDel">削除</button></div>`);
-  $('#eScale').oninput = e => { $('#eScaleV').textContent = Math.round(e.target.value * 100) + '%'; };
-  const collect = () => ({ ...it, name: $('#eName').value.trim(), cat: groupVals('cat')[0] || it.cat, colors: groupVals('colors'), seasons: groupVals('seasons'), memo: $('#eMemo').value, scale: Number($('#eScale').value) });
+  $('#eSizeBox').addEventListener('click', e => { const b = e.target.closest('[data-val]'); if (b) $('#eLen').value = b.dataset.val; });
+  $('[data-group=cat]', sheet).addEventListener('click', () => setTimeout(() => {
+    const c = groupVals('cat')[0] || it.cat; $('#eLen').value = ''; $('#eLen').placeholder = '例 ' + DEF_LEN[c]; $('#eSizeBox').innerHTML = sizeChips(c, 0);
+  }));
+  const collect = () => ({ ...it, name: $('#eName').value.trim(), cat: groupVals('cat')[0] || it.cat, colors: groupVals('colors'), seasons: groupVals('seasons'), memo: $('#eMemo').value, len: Number($('#eLen').value) || 0 });
   const save = async v => { await put('items', v); Object.assign(it, v); render(); };
   $('#eCut').onclick = async () => { await save(collect()); openCutout(it.id); };
   $('#eSave').onclick = async () => { await save(collect()); closeSheet(); toast('保存しました'); };
@@ -429,35 +465,45 @@ async function openCutout(id) {
   $('#cutSave').onclick = async e => {
     e.currentTarget.disabled = true;
     const fin = await finalize(cv);
-    const v = { ...it, orig: origBlob, cut: await toBlob(cv), img: fin.img, thumb: fin.thumb };
+    const v = { ...it, orig: origBlob, cut: await toBlob(cv), img: fin.img, thumb: fin.thumb, m: fin.m };
     await put('items', v); dropUrls(it.id); Object.assign(it, v);
     render(); toast('切り抜きを保存しました'); leave();
   };
 }
 
 // ---------- コーデ ----------
-// 服を人の形に重ねて表示し、段ごとに左右スワイプで切り替える
+// 写真の中の服本体を測り、実寸（cm）で人の体の位置に重ねて表示する
 const coord = { sel: pref.get('sel', {}), lock: {}, season: '' };
 const inSeason = i => !coord.season || !i.seasons?.length || i.seasons.includes(coord.season);
-// 重ね具合（トップスの裾とボトムスのウエストが重なる量、%）と裾イン
 const look = { ov: pref.get('ov', 10), tuck: pref.get('tuck', false) };
-function layout(c) {
-  const topH = 44, bTop = topH - look.ov, bH = 47;
-  switch (c.id) {
-    case 'tops': return { box: [25, 0, 50, topH], z: look.tuck ? 2 : 3 };
-    case 'bottoms': return { box: [27, bTop, 46, bH], z: look.tuck ? 3 : 2 };
-    case 'shoes': return { box: [29, Math.min(84, bTop + bH - 4), 42, 16], z: 1 };
-    default: return { box: c.box, z: c.z };
-  }
+// 舞台の座標（cm）。y=0 が肩の線、縦172cm・横129cm（縦横比 4:3）
+const ST = { top: -14, h: 172, w: 129 };
+const waistY = () => 56 - look.ov;
+const lenOf = (it, cat) => it?.len || DEF_LEN[cat];
+const floorY = sel => waistY() + lenOf(byId(sel.bottoms), 'bottoms') + 8;
+const zOf = cat => ({ outer: 5, acc: 5, tops: look.tuck ? 2 : 3, bottoms: look.tuck ? 3 : 2, shoes: 1 })[cat];
+function place(it, cat, sel) {
+  const m = it.m || { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a: 1 };
+  const L = lenOf(it, cat);
+  let H, W;
+  if (cat === 'shoes') { W = L / Math.max(0.05, m.x1 - m.x0); H = W / m.a; } // 靴は横幅が足の長さ
+  else { H = L / Math.max(0.05, m.y1 - m.y0); W = H * m.a; }
+  let cx = ST.w / 2, top;
+  if (cat === 'outer' || cat === 'acc') {
+    const s = cat === 'outer' ? 0.5 : 0.6; H *= s; W *= s;
+    cx = ST.w * (cat === 'outer' ? 0.17 : 0.85); top = -10 - m.y0 * H;
+  } else if (cat === 'tops') top = -m.y0 * H;
+  else if (cat === 'bottoms') top = waistY() - m.y0 * H;
+  else top = floorY(sel) - m.y1 * H;
+  const left = cx - m.cx * W;
+  return `left:${(left / ST.w * 100).toFixed(2)}%;top:${((top - ST.top) / ST.h * 100).toFixed(2)}%;width:${(W / ST.w * 100).toFixed(2)}%;height:${(H / ST.h * 100).toFixed(2)}%;z-index:${zOf(cat)}`;
 }
-const boxStyle = c => { const { box: b, z } = layout(c); return `left:${b[0]}%;top:${b[1]}%;width:${b[2]}%;height:${b[3]}%;z-index:${z}`; };
-const applyLook = () => {
-  for (const el of $$('.lane[data-cat], .mb[data-cat]')) { const c = CATS.find(x => x.id === el.dataset.cat); if (c) el.style.cssText = boxStyle(c); }
-};
-const figImg = (i, c) => `<img class="al-${c.al}" src="${imgUrl(i, true)}" style="--s:${i.scale || 1}" alt="${esc(i.name || c.name)}" draggable="false">`;
+const figHTML = (cat, sel) => { const it = byId(sel[cat]); return it ? `<img class="fig" data-cat="${cat}" src="${imgUrl(it, true)}" style="${place(it, cat, sel)}" alt="${esc(it.name || catName(cat))}" draggable="false">` : ''; };
 const laneCats = () => CATS.map(c => ({ ...c, list: items.filter(i => i.cat === c.id && inSeason(i)).sort((a, b) => b.created - a.created) })).filter(c => c.list.length);
+const LOCK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
 function renderCoord() {
   $('#coordSeason').innerHTML = ['', ...SEASONS].map(s => `<button class="chip" data-season="${s}" aria-pressed="${coord.season === s}">${s || '通年'}</button>`).join('');
+  $('#ov').value = look.ov; $('#tuck').setAttribute('aria-pressed', String(look.tuck));
   if (!items.length) {
     $('#stage').innerHTML = `<div class="empty"><b>服を登録すると組み合わせを試せます</b>クローゼットの＋から追加してください。</div>`;
     $('#lanectl').innerHTML = ''; $('#palette').innerHTML = ''; return;
@@ -465,12 +511,7 @@ function renderCoord() {
   const cats = laneCats();
   // まだ選んだことのない段は、トップス・ボトムス・靴だけ最初の服を入れておく
   for (const c of cats) if (coord.sel[c.id] === undefined && ['tops', 'bottoms', 'shoes'].includes(c.id)) coord.sel[c.id] = c.list[0].id;
-  $('#stage').innerHTML = cats.map(c => `
-    <div class="lane" data-cat="${c.id}" style="${boxStyle(c)}" aria-label="${c.name}">
-      <div class="sl sl-${c.al}" data-id=""><span class="none">${c.name}なし</span></div>
-      ${c.list.map(i => `<div class="sl sl-${c.al}" data-id="${esc(i.id)}">${figImg(i, c)}</div>`).join('')}
-    </div>`).join('');
-  const LOCK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+  drawStage();
   $('#lanectl').innerHTML = cats.map(c => `
     <div class="lc" data-cat="${c.id}">
       <span class="ln">${c.name}<small class="pos"></small></span>
@@ -478,30 +519,64 @@ function renderCoord() {
       <button class="mini" data-step="1" aria-label="${c.name}の次の服">›</button>
       <button class="mini lk" data-lock="${c.id}" aria-pressed="${!!coord.lock[c.id]}" aria-label="${c.name}を固定（シャッフルで変えない）">${LOCK}</button>
     </div>`).join('');
-  $('#ov').value = look.ov; $('#tuck').setAttribute('aria-pressed', String(look.tuck));
-  for (const lane of $$('.lane')) {
-    scrollToSel(lane, false);
-    let t; lane.addEventListener('scroll', () => { clearTimeout(t); t = setTimeout(() => pickFromScroll(lane), 80); }, { passive: true });
-  }
+  for (const c of cats) showPos(c.id);
   renderPalette();
 }
-const laneOf = cat => $(`.lane[data-cat="${cat}"]`);
-function slideOf(lane) { const id = coord.sel[lane.dataset.cat] || ''; return $$('.sl', lane).find(s => s.dataset.id === id) || $('.sl', lane); }
-function showPos(lane) {
-  const sl = $$('.sl', lane), i = sl.indexOf(slideOf(lane)), p = $(`.lc[data-cat="${lane.dataset.cat}"] .pos`);
-  if (p) p.textContent = i <= 0 ? 'なし' : `${i}/${sl.length - 1}`;
+function drawStage() {
+  const st = $('#stage'); if (!st) return;
+  st.innerHTML = laneCats().map(c => figHTML(c.id, coord.sel)).join('');
 }
-function scrollToSel(lane, smooth) {
-  lane.scrollTo({ left: slideOf(lane).offsetLeft, behavior: smooth ? 'smooth' : 'instant' });
-  showPos(lane);
+function showPos(cat) {
+  const p = $(`.lc[data-cat="${cat}"] .pos`); if (!p) return;
+  const list = items.filter(i => i.cat === cat && inSeason(i)).sort((a, b) => b.created - a.created);
+  const i = list.findIndex(x => x.id === coord.sel[cat]);
+  p.textContent = i < 0 ? 'なし' : `${i + 1}/${list.length}`;
 }
-function pickFromScroll(lane) {
-  const sl = $$('.sl', lane), best = sl[Math.round(lane.scrollLeft / lane.clientWidth)];
-  if (!best) return;
-  const cat = lane.dataset.cat;
-  coord.sel[cat] = best.dataset.id;
+// 1段だけ入れ替える（左右にスライドして切り替わる）
+function swapCat(cat, dir) {
+  const st = $('#stage'), W = st.clientWidth;
+  const old = $(`.fig[data-cat="${cat}"]:not(.leaving)`, st);
+  if (old) {
+    old.classList.add('leaving');
+    old.style.transition = 'translate .22s ease, opacity .22s';
+    old.style.translate = `${-dir * W}px 0`; old.style.opacity = '0';
+    setTimeout(() => old.remove(), 240);
+  }
+  const html = figHTML(cat, coord.sel);
+  if (html) {
+    st.insertAdjacentHTML('beforeend', html);
+    const n = st.lastElementChild;
+    n.style.translate = `${dir * W}px 0`; n.style.opacity = '0';
+    n.getBoundingClientRect();
+    n.style.transition = 'translate .22s ease, opacity .22s';
+    n.style.translate = '0 0'; n.style.opacity = '1';
+  }
+  if (cat === 'bottoms') { const s = $('.fig[data-cat="shoes"]:not(.leaving)', st), it = byId(coord.sel.shoes); if (s && it) s.style.cssText = place(it, 'shoes', coord.sel); }
+  showPos(cat); renderPalette();
+}
+function stepCat(cat, d) {
+  const ids = ['', ...items.filter(i => i.cat === cat && inSeason(i)).sort((a, b) => b.created - a.created).map(i => i.id)];
+  if (ids.length < 2) return;
+  const i = Math.max(0, ids.indexOf(coord.sel[cat] || ''));
+  coord.sel[cat] = ids[(i + d + ids.length) % ids.length];
   pref.set('sel', coord.sel);
-  showPos(lane); renderPalette();
+  swapCat(cat, d);
+}
+// 指を置いた位置から、どの段を動かすか決める
+function zoneAt(e) {
+  const st = $('#stage'), r = st.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * ST.w, y = (e.clientY - r.top) / r.height * ST.h + ST.top;
+  const has = id => items.some(i => i.cat === id && inSeason(i));
+  for (const id of ['outer', 'acc']) {
+    const el = $(`.fig[data-cat="${id}"]:not(.leaving)`, st);
+    if (el) { const b = el.getBoundingClientRect(); if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) return id; }
+  }
+  if (has('outer') && x < ST.w * 0.24 && y < 24) return 'outer';
+  if (has('acc') && x > ST.w * 0.76 && y < 24) return 'acc';
+  const w = waistY(), fl = floorY(coord.sel);
+  if (y < w + 8) return has('tops') ? 'tops' : null;
+  if (y < fl - 14) return has('bottoms') ? 'bottoms' : null;
+  return has('shoes') ? 'shoes' : null;
 }
 function currentItems() { return CATS.map(c => byId(coord.sel[c.id])).filter(Boolean); }
 function renderPalette() {
@@ -522,7 +597,7 @@ function shuffle() {
     else coord.sel[c.id] = list[Math.floor(Math.random() * list.length)].id;
   }
   pref.set('sel', coord.sel);
-  for (const lane of $$('.lane')) scrollToSel(lane, true);
+  drawStage(); for (const c of CATS) showPos(c.id);
   renderPalette();
 }
 function sameOutfit(o) {
@@ -553,7 +628,7 @@ function openSaveOutfit() {
 }
 
 // ---------- 保存済みコーデ ----------
-const stack = o => CATS.filter(c => byId(o.items[c.id])).map(c => `<div class="mb sl-${c.al}" data-cat="${c.id}" style="${boxStyle(c)}">${figImg(byId(o.items[c.id]), c)}</div>`).join('');
+const stack = o => CATS.map(c => figHTML(c.id, o.items)).join('');
 function renderOutfits() {
   if (!outfits.length) { $('#olist').innerHTML = `<div class="empty" style="grid-column:1/-1"><b>保存したコーデはまだありません</b>コーデ画面で組み合わせを作って「保存」を押してください。</div>`; return; }
   $('#olist').innerHTML = [...outfits].sort((a, b) => b.created - a.created).map(o => `
@@ -622,16 +697,30 @@ $('#lanectl').addEventListener('click', e => {
   const l = e.target.closest('[data-lock]');
   if (l) { const c = l.dataset.lock; coord.lock[c] = !coord.lock[c]; l.setAttribute('aria-pressed', String(coord.lock[c])); toast(coord.lock[c] ? `${catName(c)}を固定しました（シャッフルで変わりません）` : `${catName(c)}の固定を外しました`); return; }
   const s = e.target.closest('[data-step]');
-  if (s) {
-    const cat = s.closest('.lc').dataset.cat, lane = laneOf(cat); if (!lane) return;
-    const sl = $$('.sl', lane), i = sl.indexOf(slideOf(lane));
-    const nx = sl[(i + Number(s.dataset.step) + sl.length) % sl.length];
-    coord.sel[cat] = nx.dataset.id;
-    pref.set('sel', coord.sel); scrollToSel(lane, true); renderPalette();
-  }
+  if (s) stepCat(s.closest('.lc').dataset.cat, Number(s.dataset.step));
 });
-$('#ov').oninput = e => { look.ov = Number(e.target.value); pref.set('ov', look.ov); applyLook(); };
-$('#tuck').onclick = e => { look.tuck = !look.tuck; pref.set('tuck', look.tuck); e.currentTarget.setAttribute('aria-pressed', String(look.tuck)); applyLook(); };
+// 舞台の上で左右にスワイプして入れ替える
+{
+  const st = $('#stage'); let drag = null;
+  const figOf = cat => $(`.fig[data-cat="${cat}"]:not(.leaving)`, st);
+  st.addEventListener('pointerdown', e => { if (!items.length || drag) return; const cat = zoneAt(e); if (cat) drag = { cat, id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, h: null }; });
+  st.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (drag.h === null && Math.hypot(dx, dy) > 8) { drag.h = Math.abs(dx) > Math.abs(dy); if (drag.h) st.setPointerCapture(e.pointerId); }
+    if (drag.h) { drag.dx = dx; const el = figOf(drag.cat); if (el) { el.style.transition = 'none'; el.style.translate = `${dx}px 0`; } }
+  });
+  const up = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag; drag = null;
+    if (!d.h) return;
+    if (Math.abs(d.dx) > 45) stepCat(d.cat, d.dx < 0 ? 1 : -1);
+    else { const el = figOf(d.cat); if (el) { el.style.transition = 'translate .2s'; el.style.translate = '0 0'; } }
+  };
+  st.addEventListener('pointerup', up); st.addEventListener('pointercancel', up);
+}
+$('#ov').oninput = e => { look.ov = Number(e.target.value); pref.set('ov', look.ov); drawStage(); };
+$('#tuck').onclick = e => { look.tuck = !look.tuck; pref.set('tuck', look.tuck); e.currentTarget.setAttribute('aria-pressed', String(look.tuck)); drawStage(); };
 $('#shuffle').onclick = shuffle;
 $('#saveOutfit').onclick = openSaveOutfit;
 $('#wearCoord').onclick = wearCoord;
@@ -666,7 +755,15 @@ document.addEventListener('keydown', e => {
 });
 
 // ---------- 起動 ----------
-async function load() { [items, outfits] = await Promise.all([getAll('items'), getAll('outfits')]); }
+async function load() { [items, outfits] = await Promise.all([getAll('items'), getAll('outfits')]); migrate(); }
+// 以前の版で登録した服に、服本体の範囲と中心の情報を足す
+async function migrate() {
+  const old = items.filter(i => !i.m);
+  for (const it of old) {
+    try { const im = await loadImg(it.img); it.m = measure(toCanvas(im, 900)); await put('items', it); } catch (e) { console.warn(e); }
+  }
+  if (old.length && view === 'coord') renderCoord();
+}
 fillFilters();
 load().then(() => show('closet')).catch(e => { console.error(e); toast('データを読み込めませんでした'); show('closet'); });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(console.warn);

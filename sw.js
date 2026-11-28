@@ -1,7 +1,7 @@
 // オフライン用のService Worker
 // アプリ本体：キャッシュを先に返し、裏で更新する
 // 背景除去ライブラリとAIモデル：一度取得したらキャッシュから返す
-const VERSION = 'temochi-v2';
+const VERSION = 'temochi-v3';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const RUNTIME = 'temochi-runtime-v1';
 const CDN_HOSTS = ['cdn.jsdelivr.net', 'staticimgly.com'];
