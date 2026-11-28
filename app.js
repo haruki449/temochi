@@ -161,6 +161,18 @@ async function autoCut(src, onProg) {
   const out = await loadImg(await removeBg(await toBlob(src, 'image/jpeg', 0.92), onProg));
   const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
   c.getContext('2d').drawImage(out, 0, 0, c.width, c.height);
+  return cleanAlpha(c);
+}
+// 背景除去で残った薄いもや（半透明の部分）を消し、ほぼ不透明な部分は不透明にする
+function cleanAlpha(c) {
+  const x = c.getContext('2d', { willReadFrequently: true }), im = x.getImageData(0, 0, c.width, c.height), d = im.data;
+  let hit = false;
+  for (let i = 3; i < d.length; i += 4) {
+    const a = d[i];
+    if (a < 170) { if (a) { d[i] = 0; hit = true; } }
+    else if (a < 235) { d[i] = Math.min(255, Math.round((a - 170) / 65 * 255)); hit = true; }
+  }
+  if (hit) x.putImageData(im, 0, 0);
   return c;
 }
 // 写真の中の服本体の範囲と中心を測る（ハンガーのフックや垂れたタグのような細い部分は除く）
@@ -172,19 +184,19 @@ function measure(c) {
   const x = s.getContext('2d', { willReadFrequently: true }); x.drawImage(c, 0, 0, w, h);
   const d = x.getImageData(0, 0, w, h).data;
   const rows = new Array(h).fill(0), cols = new Array(w).fill(0);
-  for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) if (d[(y * w + xx) * 4 + 3] > 100) { rows[y]++; cols[xx]++; }
+  for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) if (d[(y * w + xx) * 4 + 3] > 200) { rows[y]++; cols[xx]++; }
   const rmax = Math.max(...rows), cmax = Math.max(...cols), a = c.width / c.height;
-  if (!rmax) return { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a };
+  if (!rmax) return { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a, v: 2 };
   const thick = v => v > rmax * 0.25;
   const y0 = rows.findIndex(thick), y1 = h - 1 - [...rows].reverse().findIndex(thick);
   const x0 = cols.findIndex(v => v > cmax * 0.2), x1 = w - 1 - [...cols].reverse().findIndex(v => v > cmax * 0.2);
   let sx = 0, n = 0;
-  for (let y = y0; y <= y1; y++) if (thick(rows[y])) for (let xx = 0; xx < w; xx++) if (d[(y * w + xx) * 4 + 3] > 100) { sx += xx; n++; }
-  return { y0: y0 / h, y1: (y1 + 1) / h, x0: x0 / w, x1: (x1 + 1) / w, cx: n ? (sx / n + 0.5) / w : 0.5, a };
+  for (let y = y0; y <= y1; y++) if (thick(rows[y])) for (let xx = 0; xx < w; xx++) if (d[(y * w + xx) * 4 + 3] > 200) { sx += xx; n++; }
+  return { y0: y0 / h, y1: (y1 + 1) / h, x0: x0 / w, x1: (x1 + 1) / w, cx: n ? (sx / n + 0.5) / w : 0.5, a, v: 2 };
 }
 // 切り抜き済みキャンバスから表示用の画像とサムネイルを作る
 async function finalize(c) {
-  const t = trim(c), big = toCanvas(t, 900), small = toCanvas(t, 320);
+  const t = trim(cleanAlpha(c)), big = toCanvas(t, 900), small = toCanvas(t, 320);
   return { img: await toBlob(big), thumb: await toBlob(small), colors: detectColors(small), m: measure(t) };
 }
 async function processFile(file, useBg, onProg) {
@@ -758,11 +770,17 @@ document.addEventListener('keydown', e => {
 async function load() { [items, outfits] = await Promise.all([getAll('items'), getAll('outfits')]); migrate(); }
 // 以前の版で登録した服に、服本体の範囲と中心の情報を足す
 async function migrate() {
-  const old = items.filter(i => !i.m);
+  const old = items.filter(i => i.m?.v !== 2);
   for (const it of old) {
-    try { const im = await loadImg(it.img); it.m = measure(toCanvas(im, 900)); await put('items', it); } catch (e) { console.warn(e); }
+    try {
+      const c = toCanvas(await loadImg(it.img), 900);
+      cleanAlpha(c);
+      const fin = await finalize(c);
+      Object.assign(it, { img: fin.img, thumb: fin.thumb, m: fin.m });
+      dropUrls(it.id); await put('items', it);
+    } catch (e) { console.warn(e); }
   }
-  if (old.length && view === 'coord') renderCoord();
+  if (old.length) render();
 }
 fillFilters();
 load().then(() => show('closet')).catch(e => { console.error(e); toast('データを読み込めませんでした'); show('closet'); });
