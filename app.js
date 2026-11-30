@@ -246,23 +246,75 @@ function loadAruco() {
   if (!arP) arP = (window.AR ? Promise.resolve() : add('vendor/cv.js').then(() => add('vendor/aruco.js'))).then(() => window.AR).catch(e => { arP = null; throw e; });
   return arP;
 }
+// マーカーの4辺それぞれで縁を細かく探して直線を当てはめ、その交点を角にする（1px未満の精度）
+function refineCorners(img, corners) {
+  const { width: W, height: H, data: d } = img;
+  const gray = (x, y) => {
+    if (x < 0 || y < 0 || x >= W - 1 || y >= H - 1) return null;
+    const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0;
+    const g = (xx, yy) => { const i = (yy * W + xx) * 4; return d[i + 3] < 128 ? 0 : (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114); };
+    return (g(x0, y0) * (1 - fx) + g(x0 + 1, y0) * fx) * (1 - fy) + (g(x0, y0 + 1) * (1 - fx) + g(x0 + 1, y0 + 1) * fx) * fy;
+  };
+  const cx = corners.reduce((a, p) => a + p.x, 0) / 4, cy = corners.reduce((a, p) => a + p.y, 0) / 4;
+  const lines = [];
+  for (let i = 0; i < 4; i++) {
+    const A = corners[i], B = corners[(i + 1) % 4];
+    const len = Math.hypot(B.x - A.x, B.y - A.y), tx = (B.x - A.x) / len, ty = (B.y - A.y) / len;
+    let nx = -ty, ny = tx;
+    if ((A.x + B.x) / 2 * nx + (A.y + B.y) / 2 * ny < cx * nx + cy * ny) { nx = -nx; ny = -ny; } // 外向き
+    const pts = [], N = Math.max(12, Math.round(len / 2)), R = Math.max(3, len * 0.06);
+    for (let k = 1; k < N; k++) {
+      const t = 0.12 + 0.76 * k / N, px = A.x + (B.x - A.x) * t, py = A.y + (B.y - A.y) * t;
+      // 法線方向に明るさの変化が一番大きい所（黒→白の縁）を探す
+      let best = -1, bs = 0; const prof = [];
+      for (let s = -R; s <= R; s += 0.25) { const v = gray(px + nx * s, py + ny * s); prof.push(v); }
+      if (prof.some(v => v === null)) continue;
+      for (let j = 1; j < prof.length - 1; j++) { const gr = prof[j + 1] - prof[j - 1]; if (gr > best) { best = gr; bs = j; } }
+      if (best < 20 || bs <= 1 || bs >= prof.length - 2) continue;
+      const gm = prof[bs] - prof[bs - 2], g0 = prof[bs + 1] - prof[bs - 1], gp = prof[bs + 2] - prof[bs];
+      const den = gm - 2 * g0 + gp, off = den ? 0.5 * (gm - gp) / den : 0; // 放物線で頂点を補間
+      const s = -R + (bs + Math.max(-1, Math.min(1, off))) * 0.25;
+      pts.push({ x: px + nx * s, y: py + ny * s });
+    }
+    if (pts.length < 6) return null;
+    // 主成分で直線を当てはめる
+    const mx = pts.reduce((a, p) => a + p.x, 0) / pts.length, my = pts.reduce((a, p) => a + p.y, 0) / pts.length;
+    let sxx = 0, sxy = 0, syy = 0; for (const p of pts) { const dx = p.x - mx, dy = p.y - my; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+    const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    lines.push({ x: mx, y: my, dx: Math.cos(ang), dy: Math.sin(ang) });
+  }
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const L1 = lines[(i + 3) % 4], L2 = lines[i]; // 角 i は辺 i-1 と辺 i の交点
+    const det = L1.dx * L2.dy - L1.dy * L2.dx; if (Math.abs(det) < 1e-6) return null;
+    const t = ((L2.x - L1.x) * L2.dy - (L2.y - L1.y) * L2.dx) / det;
+    out.push({ x: L1.x + L1.dx * t, y: L1.y + L1.dy * t });
+  }
+  // 元の角から大きく外れたら使わない
+  return out.every((p, i) => Math.hypot(p.x - corners[i].x, p.y - corners[i].y) < 4) ? out : null;
+}
 // 写真からマーカーを探す。見つかれば、base キャンバス上の角の座標と1pxあたりのcmを返す
 async function findMarker(im, baseW) {
   const AR = await loadAruco();
   const dc = toCanvas(im, 2000), k = baseW / dc.width;
   const det = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12' });
-  const ms = det.detect(dc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, dc.width, dc.height));
+  const img = dc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, dc.width, dc.height);
+  const ms = det.detect(img);
   if (!ms.length) return null;
   const sides = c => [0, 1, 2, 3].map(i => Math.hypot(c[i].x - c[(i + 1) % 4].x, c[i].y - c[(i + 1) % 4].y));
   const mk = ms.map(m => ({ m, s: sides(m.corners) })).sort((p, q) => q.s.reduce((a, b) => a + b) - p.s.reduce((a, b) => a + b))[0];
   // 輪郭は境界のピクセルの中心を通るので、一辺が約1px短く出る。その分を足す
-  const avg = mk.s.reduce((a, b) => a + b) / 4 + 1;
-  const corners = mk.m.corners.map(p => ({ x: p.x * k, y: p.y * k }));
+  // 輪郭は黒い縁のピクセルの位置で返るので、右・下側の角は1px内側に出る。ピクセルの外側の縁に合わせる
+  const c0 = mk.m.corners, mc = { x: c0.reduce((a, p) => a + p.x, 0) / 4, y: c0.reduce((a, p) => a + p.y, 0) / 4 };
+  const rough = c0.map(p => ({ x: p.x + 0.5 + 0.5 * Math.sign(p.x - mc.x), y: p.y + 0.5 + 0.5 * Math.sign(p.y - mc.y) }));
+  const fine = refineCorners(img, rough) || rough;
+  const corners = fine.map(p => ({ x: p.x * k, y: p.y * k }));
+  const center = { x: corners.reduce((a, p) => a + p.x, 0) / 4, y: corners.reduce((a, p) => a + p.y, 0) / 4 };
+  const side = sides(corners).reduce((a, b) => a + b) / 4;
   return {
-    corners,
-    center: { x: corners.reduce((a, p) => a + p.x, 0) / 4, y: corners.reduce((a, p) => a + p.y, 0) / 4 },
-    cmPerPx: MARKER_CM / (avg * k),
-    tilt: Math.max(...mk.s) / Math.min(...mk.s) > 1.12,
+    corners, center, side,
+    cmPerPx: MARKER_CM / side,
+    tilt: Math.max(...mk.s) / Math.min(...mk.s) > 1.8,
   };
 }
 // マーカー（と白い余白）を切り抜きから消す
@@ -311,9 +363,88 @@ function keepMain(c, avoid) {
 const hasAlpha = c => { const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4 * 7) if (d[i] < 250) return true; return false; };
 const cloneCanvas = c => { const o = document.createElement('canvas'); o.width = c.width; o.height = c.height; o.getContext('2d').drawImage(c, 0, 0); return o; };
 
+// ---------- 傾き補正（射影変換） ----------
+// 4組の対応点から、src→dst へ写す3×3のホモグラフィー行列を求める
+function solveH(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const { x, y } = src[i], { x: u, y: v } = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  for (let c = 0; c < 8; c++) {
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+    if (Math.abs(A[c][c]) < 1e-12) return null;
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k];
+      b[r] -= f * b[c];
+    }
+  }
+  return [...b.map((v, i) => v / A[i][i]), 1];
+}
+const applyH = (H, x, y) => { const w = H[6] * x + H[7] * y + H[8]; return { x: (H[0] * x + H[1] * y + H[2]) / w, y: (H[3] * x + H[4] * y + H[5]) / w, w }; };
+// Hinv（出力→元画像）で画像を引き伸ばす（双線形補間）
+function warp(src, Hinv, W, H) {
+  const sw = src.width, sh = src.height;
+  const s = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const ox = out.getContext('2d'), od = ox.createImageData(W, H), o = od.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const w = Hinv[6] * x + Hinv[7] * y + Hinv[8];
+    const u = (Hinv[0] * x + Hinv[1] * y + Hinv[2]) / w, v = (Hinv[3] * x + Hinv[4] * y + Hinv[5]) / w;
+    if (!(u >= 0 && v >= 0 && u <= sw - 1 && v <= sh - 1)) continue;
+    const x0 = u | 0, y0 = v | 0, x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1), fx = u - x0, fy = v - y0;
+    const a = (y0 * sw + x0) * 4, b = (y0 * sw + x1) * 4, c = (y1 * sw + x0) * 4, d = (y1 * sw + x1) * 4, j = (y * W + x) * 4;
+    // 透明な部分の黒が縁に混ざらないよう、アルファを掛けてから補間する
+    const wa = s[a + 3] * (1 - fx) * (1 - fy), wb = s[b + 3] * fx * (1 - fy), wc = s[c + 3] * (1 - fx) * fy, wd = s[d + 3] * fx * fy, al = wa + wb + wc + wd;
+    o[j + 3] = al;
+    if (al > 0) for (let k = 0; k < 3; k++) o[j + k] = (s[a + k] * wa + s[b + k] * wb + s[c + k] * wc + s[d + k] * wd) / al;
+  }
+  ox.putImageData(od, 0, 0);
+  return out;
+}
+// 不透明な部分を囲む長方形
+function alphaBox(c) {
+  const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+  let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < c.height; y += 2) for (let x = 0; x < c.width; x += 2) if (d[(y * c.width + x) * 4 + 3] > 128) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return x1 < 0 ? null : { x0, y0, x1, y1 };
+}
+// マーカーが正方形に写るように、元写真と切り抜きの両方を真上から見た形に直す
+function rectify(base, cut, mk) {
+  const c = mk.corners, ctr = mk.center;
+  // 写真の中でのマーカーの回転角
+  let sx = 0, sy = 0;
+  for (let i = 0; i < 4; i++) { const a = Math.atan2(c[(i + 1) % 4].y - c[i].y, c[(i + 1) % 4].x - c[i].x) - i * Math.PI / 2; sx += Math.cos(a); sy += Math.sin(a); }
+  // マーカーを置いた向き（90°単位）は残し、それ以外の傾きはまっすぐに直す。マーカーは服とそろえて置く前提
+  const th0 = Math.atan2(sy, sx), th = Math.round(th0 / (Math.PI / 2)) * (Math.PI / 2);
+  const cos = Math.cos(th), sin = Math.sin(th), h = mk.side / 2;
+  const dst = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ x: ctr.x + (x * cos - y * sin) * h, y: ctr.y + (x * sin + y * cos) * h }));
+  const Hf = solveH(c, dst); if (!Hf) return null;
+  // 服とマーカーが入る範囲を、変換後の座標で求める
+  const box = alphaBox(cut); if (!box) return null;
+  const pts = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]].map(([x, y]) => applyH(Hf, x, y)).concat(dst.map(p => ({ ...p, w: 1 })));
+  if (pts.some(p => !(p.w > 0) || !isFinite(p.x) || !isFinite(p.y))) return null; // 地平線を越えるほど傾いている
+  const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x)), minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
+  const pad = Math.max(maxX - minX, maxY - minY) * 0.03;
+  const bw = maxX - minX + pad * 2, bh = maxY - minY + pad * 2;
+  const k = Math.min(1.5, 1600 / Math.max(bw, bh));
+  const W = Math.max(1, Math.round(bw * k)), H = Math.max(1, Math.round(bh * k));
+  const fin = dst.map(p => ({ x: (p.x - minX + pad) * k, y: (p.y - minY + pad) * k }));
+  const Hinv = solveH(fin, c); if (!Hinv) return null;
+  return {
+    base: warp(base, Hinv, W, H), cut: warp(cut, Hinv, W, H),
+    mk: { corners: fin, center: { x: (ctr.x - minX + pad) * k, y: (ctr.y - minY + pad) * k }, cmPerPx: MARKER_CM / (mk.side * k) },
+  };
+}
+
 async function processFile(file, useBg, onProg) {
   const im = await loadImg(file);
-  const base = toCanvas(im, 1280);
+  let base = toCanvas(im, 1280);
   let mk = null;
   try { mk = await findMarker(im, base.width); } catch (e) { console.warn(e); }
   let cut = null;
@@ -321,9 +452,13 @@ async function processFile(file, useBg, onProg) {
     try { cut = await autoCut(base, onProg); }
     catch (e) { console.warn(e); toast('背景を消せなかったので、元の写真で登録します'); }
   } else if (hasAlpha(base)) cut = cloneCanvas(base); // すでに背景が透明な画像
-  if (cut && mk) { eraseMarker(cut, mk); keepMain(cut, mk.center); }
+  if (cut && mk) {
+    const r = rectify(base, cut, mk);
+    if (r) { base = r.base; cut = r.cut; mk = { ...mk, ...r.mk }; }
+    eraseMarker(cut, mk); keepMain(cut, mk.center);
+  }
   if (mk && !cut) toast('マーカーで測るには、背景を消して登録してください');
-  else if (mk?.tilt) toast('斜めから撮っているため、寸法の誤差が大きいかもしれません');
+  else if (mk?.tilt) toast('かなり斜めから撮っているため、寸法の誤差が大きいかもしれません');
   const cmPerPx = cut && mk ? mk.cmPerPx : 0;
   const fin = await finalize(cut || base, cmPerPx);
   return { ...fin, cmPerPx, orig: await toBlob(base, 'image/webp', 0.9), cut: cut ? await toBlob(cut) : null };
