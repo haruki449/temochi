@@ -214,8 +214,12 @@ function measure(c) {
     return { c: med(cs), w: med(ws) };
   };
   const top = band(0, 0.05), body = band(0.8, 0.9);
+  // 肩の線：フードや襟より下で、身幅の8割以上に広がる最初の行
+  let ys = y0;
+  if (body.w) for (let y = y0; y <= y1; y++) { if (!thick(rows[y])) continue; const r = run(y, cx * w); if (r && r.e - r.s + 1 >= body.w * 0.8) { ys = y; break; } }
   return {
-    y0: y0 / h, y1: (y1 + 1) / h, x0: x0 / w, x1: (x1 + 1) / w, cx, a, v: 3,
+    y0: y0 / h, y1: (y1 + 1) / h, x0: x0 / w, x1: (x1 + 1) / w, cx, a, v: 4,
+    ys: ys / h,                           // トップス・アウターの肩の線
     tx: top.c != null ? top.c / w : cx,   // 首元（ボトムスはウエスト）の中心
     tw: top.w != null ? top.w / w : 0,    // ボトムスのウエスト幅
     bw: body.w != null ? body.w / w : 0,  // トップスの身幅（裾の少し上）
@@ -228,14 +232,15 @@ async function finalize(c, cmPerPx = 0) {
   return { img: await toBlob(big), thumb: await toBlob(small), colors: detectColors(small), m, real };
 }
 // マーカーで測った寸法（cm）。丈は種類ごとの基準（靴は長さ）
-const mainLen = (m, real, cat) => real ? (cat === 'shoes' ? (m.x1 - m.x0) * real.w : (m.y1 - m.y0) * real.h) : 0;
+const topY = (m, cat) => (cat === 'tops' || cat === 'outer') ? (m.ys ?? m.y0) : m.y0;
+const mainLen = (m, real, cat) => real ? (cat === 'shoes' ? (m.x1 - m.x0) * real.w : (m.y1 - topY(m, cat)) * real.h) : 0;
 function dimsText(it) {
   if (!it.real || !it.m) return '';
   const r = it.real, m = it.m, f = v => (Math.round(v * 2) / 2).toFixed(1) + 'cm';
   if (it.cat === 'shoes') return `長さ ${f((m.x1 - m.x0) * r.w)}`;
   if (it.cat === 'bottoms') return `総丈 ${f((m.y1 - m.y0) * r.h)}・ウエスト幅（平置き）${f(m.tw * r.w)}`;
   if (it.cat === 'acc') return `高さ ${f((m.y1 - m.y0) * r.h)}・幅 ${f((m.x1 - m.x0) * r.w)}`;
-  return `着丈 ${f((m.y1 - m.y0) * r.h)}・身幅 ${f(m.bw * r.w)}`;
+  return `着丈 ${f((m.y1 - topY(m, it.cat)) * r.h)}・身幅 ${f(m.bw * r.w)}`;
 }
 
 // ---------- 計測マーカー（ArUco） ----------
@@ -363,6 +368,38 @@ function keepMain(c, avoid) {
 const hasAlpha = c => { const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4 * 7) if (d[i] < 250) return true; return false; };
 const cloneCanvas = c => { const o = document.createElement('canvas'); o.width = c.width; o.height = c.height; o.getContext('2d').drawImage(c, 0, 0); return o; };
 
+// ズボンの向きを判定する。ウエスト側は1つの塊、裾側は2本の脚に分かれる。上にウエストが来る回転角を返す
+function bottomsTurn(c) {
+  const N = 200, k = Math.min(1, N / Math.max(c.width, c.height));
+  const w = Math.max(1, Math.round(c.width * k)), h = Math.max(1, Math.round(c.height * k));
+  const s = document.createElement('canvas'); s.width = w; s.height = h;
+  const x = s.getContext('2d', { willReadFrequently: true }); x.drawImage(c, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, on = (xx, yy) => d[(yy * w + xx) * 4 + 3] > 160;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) if (on(xx, yy)) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+  if (x1 < 0) return 0;
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  // 線（行または列）の上で、ある程度の長さがある塊の数
+  const runs = (horiz, pos) => {
+    let n = 0, len = 0; const L = horiz ? bw : bh, min = L * 0.06;
+    for (let i = 0; i < L; i++) {
+      const v = horiz ? on(x0 + i, pos) : on(pos, y0 + i);
+      if (v) len++; else { if (len >= min) n++; len = 0; }
+    }
+    if (len >= min) n++;
+    return n;
+  };
+  const legsAt = (horiz, from, to) => { const c = []; for (let f = from; f <= to; f += 0.02) c.push(runs(horiz, Math.round(horiz ? y0 + bh * f : x0 + bw * f))); c.sort((p, q) => p - q); return c[c.length >> 1]; };
+  if (bw > bh * 1.15) { // 横向き
+    const L = legsAt(false, 0.06, 0.2), R = legsAt(false, 0.8, 0.94);
+    if (L >= 2 && R === 1) return -90; // 右にウエスト → 左へ90°回す
+    if (R >= 2 && L === 1) return 90;  // 左にウエスト → 右へ90°回す
+    return 0;
+  }
+  const T = legsAt(true, 0.06, 0.2), B = legsAt(true, 0.8, 0.94);
+  return T >= 2 && B === 1 ? 180 : 0; // 逆さま
+}
+
 // ---------- 傾き補正（射影変換） ----------
 // 4組の対応点から、src→dst へ写す3×3のホモグラフィー行列を求める
 function solveH(src, dst) {
@@ -442,7 +479,7 @@ function rectify(base, cut, mk) {
   };
 }
 
-async function processFile(file, useBg, onProg) {
+async function processFile(file, useBg, onProg, cat) {
   const im = await loadImg(file);
   let base = toCanvas(im, 1280);
   let mk = null;
@@ -456,6 +493,11 @@ async function processFile(file, useBg, onProg) {
     const r = rectify(base, cut, mk);
     if (r) { base = r.base; cut = r.cut; mk = { ...mk, ...r.mk }; }
     eraseMarker(cut, mk); keepMain(cut, mk.center);
+  }
+  // ズボンが横向き・逆さまなら、自動で縦に直す
+  if (cut && cat === 'bottoms') {
+    const deg = bottomsTurn(cut);
+    if (deg) { base = rotateCanvas(base, deg); cut = rotateCanvas(cut, deg); }
   }
   if (mk && !cut) toast('マーカーで測るには、背景を消して登録してください');
   else if (mk?.tilt) toast('かなり斜めから撮っているため、寸法の誤差が大きいかもしれません');
@@ -577,7 +619,7 @@ async function addFiles(files) {
       const r = await processFile(files[n], useBg, (k, cur, tot) => {
         if (String(k).startsWith('fetch') && tot) msg.textContent = `AIモデルを読み込み中… ${Math.round(cur / tot * 100)}%`;
         else if (String(k).startsWith('compute')) msg.textContent = `${files.length}枚中${n + 1}枚目の背景を消しています…`;
-      });
+      }, cat);
       const it = { id: uid(), name: '', cat, seasons, colors: r.colors, memo: '', created: Date.now() + n, worn: [], len: r.real ? Math.round(mainLen(r.m, r.real, cat) * 2) / 2 : 0, mlen: r.real ? mainLen(r.m, r.real, cat) : 0, m: r.m, real: r.real, cmPerPx: r.cmPerPx, img: r.img, thumb: r.thumb, orig: r.orig, cut: r.cut };
       await put('items', it);
       items.push(it); added.push(it);
@@ -793,26 +835,41 @@ const waistY = () => 56 - look.ov;
 const lenOf = (it, cat) => it?.len || DEF_LEN[cat];
 const floorY = sel => waistY() + lenOf(byId(sel.bottoms), 'bottoms') + 8;
 const zOf = cat => ({ outer: 5, acc: 5, tops: look.tuck ? 2 : 3, bottoms: look.tuck ? 3 : 2, shoes: 1 })[cat];
-function place(it, cat, sel) {
+// 服1着の位置と大きさ（cm）
+function placeCm(it, cat, sel) {
   const m = it.m || { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a: 1 };
-  const L = lenOf(it, cat);
+  const L = lenOf(it, cat), yt = topY(m, cat);
   let H, W;
   if (it.real) { const f = it.len && it.mlen ? it.len / it.mlen : 1; H = it.real.h * f; W = it.real.w * f; } // マーカーで測った実寸
   else if (cat === 'shoes') { W = L / Math.max(0.05, m.x1 - m.x0); H = W / m.a; } // 靴は横幅が足の長さ
-  else { H = L / Math.max(0.05, m.y1 - m.y0); W = H * m.a; }
+  else { H = L / Math.max(0.05, m.y1 - yt); W = H * m.a; }
   let cx = ST.w / 2, top;
   if (cat === 'outer' || cat === 'acc') {
     const s = cat === 'outer' ? 0.5 : 0.6; H *= s; W *= s;
     cx = ST.w * (cat === 'outer' ? 0.17 : 0.85); top = -10 - m.y0 * H;
-  } else if (cat === 'tops') top = -m.y0 * H;
+  } else if (cat === 'tops') top = -yt * H; // 肩の線を y=0 に
   else if (cat === 'bottoms') top = waistY() - m.y0 * H;
   else top = floorY(sel) - m.y1 * H;
   // トップス・アウターは首元、ボトムスはウエストの中心をそろえる
   const ax = ['tops', 'outer', 'bottoms'].includes(cat) ? (m.tx ?? m.cx) : m.cx;
-  const left = cx - ax * W;
-  return `left:${(left / ST.w * 100).toFixed(2)}%;top:${((top - ST.top) / ST.h * 100).toFixed(2)}%;width:${(W / ST.w * 100).toFixed(2)}%;height:${(H / ST.h * 100).toFixed(2)}%;z-index:${zOf(cat)}`;
+  return { l: cx - ax * W, t: top, w: W, h: H };
 }
-const figHTML = (cat, sel) => { const it = byId(sel[cat]); return it ? `<img class="fig" data-cat="${cat}" src="${imgUrl(it, true)}" style="${place(it, cat, sel)}" alt="${esc(it.name || catName(cat))}" draggable="false">` : ''; };
+// 選んだ服がちょうど収まる表示範囲（cm、縦横比 3:4）
+function viewOf(sel) {
+  const bx = CATS.map(c => { const it = byId(sel[c.id]); return it && placeCm(it, c.id, sel); }).filter(Boolean);
+  if (!bx.length) return { x: 0, y: ST.top, w: ST.w, h: ST.h };
+  let x0 = Math.min(...bx.map(b => b.l)), x1 = Math.max(...bx.map(b => b.l + b.w));
+  let y0 = Math.min(...bx.map(b => b.t)), y1 = Math.max(...bx.map(b => b.t + b.h));
+  const pad = Math.max(x1 - x0, y1 - y0) * 0.05;
+  let w = x1 - x0 + pad * 2, h = Math.max(70, y1 - y0 + pad * 2);
+  if (w / h > 0.75) h = w / 0.75; else w = h * 0.75;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  return { x: cx - w / 2, y: cy - h / 2, w, h };
+}
+let vpNow = { x: 0, y: ST.top, w: ST.w, h: ST.h };
+const boxCss = (b, vp) => ({ left: `${((b.l - vp.x) / vp.w * 100).toFixed(2)}%`, top: `${((b.t - vp.y) / vp.h * 100).toFixed(2)}%`, width: `${(b.w / vp.w * 100).toFixed(2)}%`, height: `${(b.h / vp.h * 100).toFixed(2)}%` });
+const place = (it, cat, sel, vp) => { const c = boxCss(placeCm(it, cat, sel), vp); return `left:${c.left};top:${c.top};width:${c.width};height:${c.height};z-index:${zOf(cat)}`; };
+const figHTML = (cat, sel, vp) => { const it = byId(sel[cat]); return it ? `<img class="fig" data-cat="${cat}" src="${imgUrl(it, true)}" style="${place(it, cat, sel, vp)}" alt="${esc(it.name || catName(cat))}" draggable="false">` : ''; };
 const laneCats = () => CATS.map(c => ({ ...c, list: items.filter(i => i.cat === c.id && inSeason(i)).sort((a, b) => b.created - a.created) })).filter(c => c.list.length);
 const LOCK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
 function renderCoord() {
@@ -838,7 +895,8 @@ function renderCoord() {
 }
 function drawStage() {
   const st = $('#stage'); if (!st) return;
-  st.innerHTML = laneCats().map(c => figHTML(c.id, coord.sel)).join('');
+  vpNow = viewOf(coord.sel);
+  st.innerHTML = laneCats().map(c => figHTML(c.id, coord.sel, vpNow)).join('');
 }
 function showPos(cat) {
   const p = $(`.lc[data-cat="${cat}"] .pos`); if (!p) return;
@@ -856,7 +914,14 @@ function swapCat(cat, dir) {
     old.style.translate = `${-dir * W}px 0`; old.style.opacity = '0';
     setTimeout(() => old.remove(), 240);
   }
-  const html = figHTML(cat, coord.sel);
+  // 表示範囲が変わるので、残っている服もなめらかに動かす
+  vpNow = viewOf(coord.sel);
+  for (const el of $$('.fig:not(.leaving)', st)) {
+    const c = el.dataset.cat, it = byId(coord.sel[c]); if (!it) continue;
+    el.style.transition = 'left .25s ease, top .25s ease, width .25s ease, height .25s ease';
+    Object.assign(el.style, boxCss(placeCm(it, c, coord.sel), vpNow));
+  }
+  const html = figHTML(cat, coord.sel, vpNow);
   if (html) {
     st.insertAdjacentHTML('beforeend', html);
     const n = st.lastElementChild;
@@ -865,7 +930,6 @@ function swapCat(cat, dir) {
     n.style.transition = 'translate .22s ease, opacity .22s';
     n.style.translate = '0 0'; n.style.opacity = '1';
   }
-  if (cat === 'bottoms') { const s = $('.fig[data-cat="shoes"]:not(.leaving)', st), it = byId(coord.sel.shoes); if (s && it) s.style.cssText = place(it, 'shoes', coord.sel); }
   showPos(cat); renderPalette();
 }
 function stepCat(cat, d) {
@@ -879,14 +943,14 @@ function stepCat(cat, d) {
 // 指を置いた位置から、どの段を動かすか決める
 function zoneAt(e) {
   const st = $('#stage'), r = st.getBoundingClientRect();
-  const x = (e.clientX - r.left) / r.width * ST.w, y = (e.clientY - r.top) / r.height * ST.h + ST.top;
+  const x = vpNow.x + (e.clientX - r.left) / r.width * vpNow.w, y = vpNow.y + (e.clientY - r.top) / r.height * vpNow.h;
   const has = id => items.some(i => i.cat === id && inSeason(i));
   for (const id of ['outer', 'acc']) {
     const el = $(`.fig[data-cat="${id}"]:not(.leaving)`, st);
     if (el) { const b = el.getBoundingClientRect(); if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) return id; }
   }
-  if (has('outer') && x < ST.w * 0.24 && y < 24) return 'outer';
-  if (has('acc') && x > ST.w * 0.76 && y < 24) return 'acc';
+  if (has('outer') && x < ST.w * 0.3 && y < 24) return 'outer';
+  if (has('acc') && x > ST.w * 0.7 && y < 24) return 'acc';
   const w = waistY(), fl = floorY(coord.sel);
   if (y < w + 8) return has('tops') ? 'tops' : null;
   if (y < fl - 14) return has('bottoms') ? 'bottoms' : null;
@@ -942,7 +1006,7 @@ function openSaveOutfit() {
 }
 
 // ---------- 保存済みコーデ ----------
-const stack = o => CATS.map(c => figHTML(c.id, o.items)).join('');
+const stack = o => { const vp = viewOf(o.items); return CATS.map(c => figHTML(c.id, o.items, vp)).join(''); };
 function renderOutfits() {
   if (!outfits.length) { $('#olist').innerHTML = `<div class="empty" style="grid-column:1/-1"><b>保存したコーデはまだありません</b>コーデ画面で組み合わせを作って「保存」を押してください。</div>`; return; }
   $('#olist').innerHTML = [...outfits].sort((a, b) => b.created - a.created).map(o => `
@@ -1072,13 +1136,19 @@ document.addEventListener('keydown', e => {
 async function load() { [items, outfits] = await Promise.all([getAll('items'), getAll('outfits')]); migrate(); }
 // 以前の版で登録した服に、服本体の範囲と中心の情報を足す
 async function migrate() {
-  const old = items.filter(i => i.m?.v !== 3);
+  const old = items.filter(i => i.m?.v !== 4);
   for (const it of old) {
     try {
+      // 横向き・逆さまのズボンは縦に直す
+      if (it.cat === 'bottoms') {
+        const deg = bottomsTurn(toCanvas(await loadImg(it.cut || it.img), 900));
+        if (deg) Object.assign(it, await rotateItem(it, deg));
+      }
       const c = toCanvas(await loadImg(it.img), 900);
       cleanAlpha(c);
       const fin = await finalize(c, it.real ? it.real.w / c.width : 0);
       Object.assign(it, { img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real });
+      if (fin.real) it.mlen = mainLen(fin.m, fin.real, it.cat);
       dropUrls(it.id); await put('items', it);
     } catch (e) { console.warn(e); }
   }
