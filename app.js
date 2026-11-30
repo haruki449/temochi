@@ -592,6 +592,29 @@ async function addFiles(files) {
   else { closeSheet(); if (added.length) toast(`${added.length}着を登録しました`); }
 }
 
+// ---------- 写真の向き ----------
+// キャンバスを回す（はみ出さないよう、回した後の外接する大きさに広げる）
+function rotateCanvas(c, deg) {
+  const r = deg * Math.PI / 180, cs = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r));
+  const W = Math.max(1, Math.round(c.width * cs + c.height * sn)), H = Math.max(1, Math.round(c.width * sn + c.height * cs));
+  const o = document.createElement('canvas'); o.width = W; o.height = H;
+  const x = o.getContext('2d'); x.imageSmoothingQuality = 'high';
+  x.translate(W / 2, H / 2); x.rotate(r); x.drawImage(c, -c.width / 2, -c.height / 2);
+  return o;
+}
+// 服の画像一式（元写真・切り抜き・表示用）を同じ角度で回し、測り直す
+async function rotateItem(it, deg) {
+  const rot = async b => rotateCanvas(toCanvas(await loadImg(b), 1e5), deg);
+  const v = {};
+  const main = await rot(it.cut || it.orig || it.img);
+  if (it.orig) v.orig = await toBlob(it.cut ? await rot(it.orig) : main, 'image/webp', 0.9);
+  if (it.cut) v.cut = await toBlob(main);
+  const fin = await finalize(cloneCanvas(main), it.cmPerPx || 0);
+  Object.assign(v, { img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real });
+  if (fin.real) { const ml = mainLen(fin.m, fin.real, it.cat); if (!it.len || Math.abs(it.len - (it.mlen || 0)) < 0.6) v.len = Math.round(ml * 2) / 2; v.mlen = ml; }
+  return v;
+}
+
 // 丈の選択肢（標準の長さに掛ける倍率）。測らなくても選ぶだけで済むように
 const SIZE_OPTS = {
   outer: [['短め', 0.85], ['普通', 1], ['長め', 1.25]],
@@ -608,7 +631,12 @@ const sizeChips = (cat, len) => {
 function openEdit(id) {
   const it = byId(id); if (!it) return;
   openSheet(`${head('服の詳細')}
-    <div class="big"><img src="${imgUrl(it, true)}" alt=""></div>
+    <div class="big"><img id="eImg" src="${imgUrl(it, true)}" alt=""></div>
+    <div class="field rot">
+      <button class="btn" id="rotL" aria-label="左に90°回す">↺ 左に90°</button>
+      <button class="btn" id="rotR" aria-label="右に90°回す">↻ 右に90°</button>
+      <label class="fine">傾きの微調整 <span id="rotV">0°</span><input type="range" id="rotF" min="-30" max="30" step="1" value="0"></label>
+    </div>
     <button class="btn field" id="eCut" style="width:100%">切り抜きを手直し（消しゴム・復元）</button>
     <div class="field"><label for="eName">名前</label><input type="text" id="eName" value="${esc(it.name)}" placeholder="${esc(catName(it.cat))}"></div>
     <div class="field"><span class="lb">種類</span>${radio('cat', it.cat)}</div>
@@ -627,7 +655,22 @@ function openEdit(id) {
     const c = groupVals('cat')[0] || it.cat; $('#eLen').value = ''; $('#eLen').placeholder = '例 ' + DEF_LEN[c]; $('#eSizeBox').innerHTML = sizeChips(c, 0);
   }));
   const collect = () => ({ ...it, name: $('#eName').value.trim(), cat: groupVals('cat')[0] || it.cat, colors: groupVals('colors'), seasons: groupVals('seasons'), memo: $('#eMemo').value, len: Number($('#eLen').value) || 0 });
-  const save = async v => { await put('items', v); Object.assign(it, v); render(); };
+  // 向きの変更は保存するときにまとめて画像へ反映する（それまではプレビューだけ回す）
+  let quarter = 0;
+  const rotDeg = () => quarter * 90 + Number($('#rotF').value);
+  const preview = () => { const d = rotDeg(); $('#rotV').textContent = `${Number($('#rotF').value)}°`; $('#eImg').style.transform = `rotate(${d}deg)`; $('#eImg').style.maxWidth = quarter % 2 ? '220px' : ''; };
+  $('#rotL').onclick = () => { quarter = (quarter + 3) % 4; preview(); };
+  $('#rotR').onclick = () => { quarter = (quarter + 1) % 4; preview(); };
+  $('#rotF').oninput = preview;
+  const save = async v => {
+    const d = rotDeg();
+    if (d % 360) {
+      toast('向きを変えています…');
+      Object.assign(v, await rotateItem(it, d));
+      dropUrls(it.id); quarter = 0; $('#rotF').value = 0;
+    }
+    await put('items', v); Object.assign(it, v); render();
+  };
   $('#eCut').onclick = async () => { await save(collect()); openCutout(it.id); };
   $('#eSave').onclick = async () => { await save(collect()); closeSheet(); toast('保存しました'); };
   $('#eWear').onclick = async () => { const v = collect(); if (v.worn.at(-1) !== today()) v.worn = [...v.worn, today()]; await save(v); closeSheet(); toast('今日着た服として記録しました'); };

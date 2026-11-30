@@ -102,12 +102,16 @@ dialog.sheet::backdrop{background:rgba(0,0,0,.45)}
 .field{margin-bottom:14px}
 .field>label,.field>.lb{display:block;font-size:13px;color:var(--sub);margin-bottom:5px}
 .big{background:var(--card);border-radius:14px;height:240px;display:grid;place-items:center;margin-bottom:14px}
-.big img{max-width:86%;max-height:220px;object-fit:contain;filter:drop-shadow(0 4px 6px rgba(0,0,0,.2))}
+.big{overflow:hidden}
+.big img{transition:transform .2s;max-width:86%;max-height:220px;object-fit:contain;filter:drop-shadow(0 4px 6px rgba(0,0,0,.2))}
 .check{display:flex;align-items:center;gap:10px;min-height:44px}
 .check input{width:22px;height:22px;accent-color:var(--acc)}
 .prog{height:8px;background:var(--card);border-radius:4px;overflow:hidden;margin:8px 0}
 .prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
 .note{font-size:13px;color:var(--sub)}
+.rot{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.rot .fine{grid-column:1/-1;font-size:13px;color:var(--sub)}
+.rot .fine input{width:100%;accent-color:var(--acc);height:32px}
 .measured{margin:0 0 6px;font-size:15px;font-weight:600}
 details.note summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
 .set{border-bottom:1px solid var(--line);padding:14px 0}
