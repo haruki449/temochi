@@ -26,7 +26,8 @@ a{color:#ff5a36}
 .mk svg{display:block;width:100%;height:100%;shape-rendering:crispEdges}
 .cap{font-size:11pt;text-align:center}
 .ruler{width:50mm;height:6mm;border:0.3mm solid #000;border-top:0;background:repeating-linear-gradient(90deg,#000 0 0.3mm,transparent 0.3mm 10mm)}
-.cut{border:0.3mm dashed #888;padding:6mm}
+.cut{border:0.3mm dashed #888;padding:4mm 6mm 6mm}
+.up{text-align:center;font-size:12pt;font-weight:700;margin-bottom:3mm}
 @media screen{.mk{width:min(var(--w),calc(100vw - 80px));height:auto;aspect-ratio:1}}
 @media print{.screen{display:none}.sheet{padding:0}}
 </style>
@@ -36,15 +37,15 @@ a{color:#ff5a36}
   <h1>計測マーカーの使い方</h1>
   <ol>
     <li>下の「印刷」で、A4に<b>倍率100%（実際のサイズ）</b>で印刷します</li>
-    <li>印刷した下の目盛りが5cmになっているか、定規で確かめます</li>
+    <li>印刷した下の目盛りが5cmになっているか、定規で確かめます（違ったら、黒い四角の一辺を測って、アプリの設定に入れてください）</li>
     <li>マーカーを点線で切り取ります（白い余白は残してください）</li>
-    <li>服を床に平らに置き、マーカーを服の横に、服に重ならないように置きます</li>
+    <li>服を床に平らに置き、マーカーを服の横に、服に重ならないように置きます。<b>矢印（↑）は服の上（襟・ウエスト側）に向けます</b></li>
     <li>真上から、服とマーカーが両方入るように撮ります</li>
   </ol>
   <p><button id="print">印刷</button>　<a href="./">アプリに戻る</a></p>
 </div>
 <div class="sheet">
-  <div class="cut"><div class="mk" id="mk"></div></div>
+  <div class="cut"><div class="up">↑ 服の上（襟・ウエスト側）</div><div class="mk" id="mk"></div></div>
   <div class="cap">てもち 計測マーカー（黒い四角の一辺 10cm）</div>
   <div class="ruler" aria-label="5cmの確認用目盛り"></div>
   <div class="cap">↑ この目盛りが5cmなら、正しく印刷できています</div>

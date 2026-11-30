@@ -244,7 +244,7 @@ function dimsText(it) {
 }
 
 // ---------- 計測マーカー（ArUco） ----------
-const MARKER_CM = 10;
+const markerCm = () => Math.max(1, Number(pref.get('markerCm', 10)) || 10); // 黒い四角の一辺（cm）
 let arP;
 function loadAruco() {
   const add = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('読み込めません: ' + src)); document.head.append(s); });
@@ -318,7 +318,7 @@ async function findMarker(im, baseW) {
   const side = sides(corners).reduce((a, b) => a + b) / 4;
   return {
     corners, center, side,
-    cmPerPx: MARKER_CM / side,
+    cmPerPx: markerCm() / side,
     tilt: Math.max(...mk.s) / Math.min(...mk.s) > 1.8,
   };
 }
@@ -454,13 +454,10 @@ function alphaBox(c) {
 // マーカーが正方形に写るように、元写真と切り抜きの両方を真上から見た形に直す
 function rectify(base, cut, mk) {
   const c = mk.corners, ctr = mk.center;
-  // 写真の中でのマーカーの回転角
-  let sx = 0, sy = 0;
-  for (let i = 0; i < 4; i++) { const a = Math.atan2(c[(i + 1) % 4].y - c[i].y, c[(i + 1) % 4].x - c[i].x) - i * Math.PI / 2; sx += Math.cos(a); sy += Math.sin(a); }
-  // マーカーを置いた向き（90°単位）は残し、それ以外の傾きはまっすぐに直す。マーカーは服とそろえて置く前提
-  const th0 = Math.atan2(sy, sx), th = Math.round(th0 / (Math.PI / 2)) * (Math.PI / 2);
-  const cos = Math.cos(th), sin = Math.sin(th), h = mk.side / 2;
-  const dst = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ x: ctr.x + (x * cos - y * sin) * h, y: ctr.y + (x * sin + y * cos) * h }));
+  // 角はマーカーに印刷された左上から時計回りの順で返る。それを画面の左上・右上・右下・左下に写せば、
+  // マーカーの「上」が画面の上に来る（服の上をマーカーの上にそろえて置けば、どの向きで撮っても服が立つ）
+  const h = mk.side / 2;
+  const dst = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ x: ctr.x + x * h, y: ctr.y + y * h }));
   const Hf = solveH(c, dst); if (!Hf) return null;
   // 服とマーカーが入る範囲を、変換後の座標で求める
   const box = alphaBox(cut); if (!box) return null;
@@ -475,8 +472,32 @@ function rectify(base, cut, mk) {
   const Hinv = solveH(fin, c); if (!Hinv) return null;
   return {
     base: warp(base, Hinv, W, H), cut: warp(cut, Hinv, W, H),
-    mk: { corners: fin, center: { x: (ctr.x - minX + pad) * k, y: (ctr.y - minY + pad) * k }, cmPerPx: MARKER_CM / (mk.side * k) },
+    mk: { corners: fin, center: { x: (ctr.x - minX + pad) * k, y: (ctr.y - minY + pad) * k }, cmPerPx: markerCm() / (mk.side * k) },
   };
+}
+
+// マーカーで傾きと向きを直し、マーカー自体を切り抜きから消す
+function applyMarker(base, cut, mk) {
+  const r = rectify(base, cut, mk);
+  if (r) { base = r.base; cut = r.cut; mk = { ...mk, ...r.mk }; }
+  eraseMarker(cut, mk); keepMain(cut, mk.center);
+  return { base, cut, mk };
+}
+// 登録済みの服を、元の写真に写っているマーカーで測り直す
+async function remeasure(it) {
+  if (!it.orig) throw new Error('元の写真が残っていません。撮り直して登録してください');
+  const im = await loadImg(it.orig);
+  let base = toCanvas(im, 1e5);
+  let cut = it.cut ? toCanvas(await loadImg(it.cut), 1e5) : null;
+  if (!cut) throw new Error('背景を消していない写真は測れません');
+  if (cut.width !== base.width || cut.height !== base.height) { const c = document.createElement('canvas'); c.width = base.width; c.height = base.height; c.getContext('2d').drawImage(cut, 0, 0, c.width, c.height); cut = c; }
+  let mk = await findMarker(im, base.width);
+  if (!mk) throw new Error('写真の中にマーカーが見つかりません');
+  ({ base, cut, mk } = applyMarker(base, cut, mk));
+  if (it.cat === 'bottoms') { const deg = bottomsTurn(cut); if (deg) { base = rotateCanvas(base, deg); cut = rotateCanvas(cut, deg); } }
+  const fin = await finalize(cloneCanvas(cut), mk.cmPerPx);
+  const ml = mainLen(fin.m, fin.real, it.cat);
+  return { orig: await toBlob(base, 'image/webp', 0.9), cut: await toBlob(cut), img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real, cmPerPx: mk.cmPerPx, mlen: ml, len: Math.round(ml * 2) / 2 };
 }
 
 async function processFile(file, useBg, onProg, cat) {
@@ -489,11 +510,7 @@ async function processFile(file, useBg, onProg, cat) {
     try { cut = await autoCut(base, onProg); }
     catch (e) { console.warn(e); toast('背景を消せなかったので、元の写真で登録します'); }
   } else if (hasAlpha(base)) cut = cloneCanvas(base); // すでに背景が透明な画像
-  if (cut && mk) {
-    const r = rectify(base, cut, mk);
-    if (r) { base = r.base; cut = r.cut; mk = { ...mk, ...r.mk }; }
-    eraseMarker(cut, mk); keepMain(cut, mk.center);
-  }
+  if (cut && mk) ({ base, cut, mk } = applyMarker(base, cut, mk));
   // ズボンが横向き・逆さまなら、自動で縦に直す
   if (cut && cat === 'bottoms') {
     const deg = bottomsTurn(cut);
@@ -684,7 +701,7 @@ function openEdit(id) {
     <div class="field"><span class="lb">種類</span>${radio('cat', it.cat)}</div>
     <div class="field"><span class="lb">色（自動判定。違えば直してください）</span>${colorToggles(it.colors || [])}</div>
     <div class="field"><span class="lb">季節（選ばなければ通年）</span>${toggles('seasons', SEASONS, it.seasons || [])}</div>
-    <div class="field"><span class="lb">丈・大きさ（コーデ画面で使います）</span>${it.real ? `<p class="measured">マーカーで測った寸法：${dimsText(it)}</p>` : ''}<div id="eSizeBox" ${it.real ? 'hidden' : ''}>${sizeChips(it.cat, it.len)}</div>
+    <div class="field"><span class="lb">丈・大きさ（コーデ画面で使います）</span>${it.real ? `<p class="measured">マーカーで測った寸法：${dimsText(it)}</p>` : ''}${it.orig && it.cut ? `<button type="button" class="btn field" id="eRemeasure" style="width:100%">マーカーで測り直す</button>` : ''}<div id="eSizeBox" ${it.real ? 'hidden' : ''}>${sizeChips(it.cat, it.len)}</div>
       <details class="note"><summary>cmで細かく指定する</summary>
         <input type="number" inputmode="decimal" id="eLen" min="1" max="300" step="0.5" value="${it.len || ''}" placeholder="例 ${DEF_LEN[it.cat]}" style="margin-top:6px">
         <p>トップス・アウターは着丈（襟の付け根から裾）、ボトムスは総丈、靴はサイズ。</p></details></div>
@@ -714,6 +731,15 @@ function openEdit(id) {
     await put('items', v); Object.assign(it, v); render();
   };
   $('#eCut').onclick = async () => { await save(collect()); openCutout(it.id); };
+  if ($('#eRemeasure')) $('#eRemeasure').onclick = async e => {
+    const b = e.currentTarget; b.disabled = true; b.textContent = '測り直しています…';
+    try {
+      await save(collect());
+      const v = await remeasure(it);
+      await put('items', { ...it, ...v }); Object.assign(it, v); dropUrls(it.id); render();
+      toast('測り直しました'); openEdit(it.id);
+    } catch (err) { console.warn(err); toast(err.message || '測り直せませんでした'); b.disabled = false; b.textContent = 'マーカーで測り直す'; }
+  };
   $('#eSave').onclick = async () => { await save(collect()); closeSheet(); toast('保存しました'); };
   $('#eWear').onclick = async () => { const v = collect(); if (v.worn.at(-1) !== today()) v.worn = [...v.worn, today()]; await save(v); closeSheet(); toast('今日着た服として記録しました'); };
   $('#eCoord').onclick = async () => { await save(collect()); coord.sel[it.cat] = it.id; pref.set('sel', coord.sel); closeSheet(); show('coord'); };
@@ -1031,6 +1057,7 @@ function openOutfit(id) {
 // ---------- 設定 ----------
 async function renderSettings() {
   $('#sBg').checked = pref.get('bg', true);
+  $('#markerCm').value = markerCm();
   try {
     const e = await navigator.storage.estimate();
     const p = await navigator.storage.persisted?.();
@@ -1118,6 +1145,18 @@ $('#persist').onclick = async () => {
   renderSettings();
 };
 $('#export').onclick = exportAll;
+$('#markerCm').onchange = e => { const v = Number(e.target.value); if (v > 0) { pref.set('markerCm', v); toast(`マーカーの大きさを ${v}cm にしました`); } };
+$('#remeasureAll').onclick = async e => {
+  const b = e.currentTarget, list = items.filter(i => i.orig && i.cut);
+  if (!list.length) return toast('測り直せる服がありません');
+  b.disabled = true; let ok = 0;
+  for (let n = 0; n < list.length; n++) {
+    b.textContent = `測り直しています… ${n + 1}/${list.length}`;
+    try { const v = await remeasure(list[n]); Object.assign(list[n], v); dropUrls(list[n].id); await put('items', list[n]); ok++; } catch (err) { console.warn(err); }
+  }
+  b.disabled = false; b.textContent = 'マーカーが写っている服をすべて測り直す';
+  render(); toast(`${ok}着を測り直しました（マーカーが見つからなかった服はそのままです）`);
+};
 $('#import').onchange = e => { const fl = e.target.files[0]; if (fl) importAll(fl); e.target.value = ''; };
 $('#wipe').onclick = async e => {
   if (!armed(e.currentTarget, 'もう一度押すとすべて削除')) return;

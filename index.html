@@ -168,6 +168,10 @@ details.note summary{cursor:pointer;min-height:36px;display:flex;align-items:cen
       <h3>実寸を測る（計測マーカー）</h3>
       <p class="note">マーカーを印刷して服の横に置き、真上から撮ると、着丈や身幅をcmで自動で測ります。コーデ画面も実寸で表示されます。</p>
       <a class="btn" href="marker.html" style="display:grid;place-items:center;text-decoration:none">マーカーを印刷する</a>
+      <p class="note" style="margin-top:12px">マーカーの矢印（↑）を服の上（襟・ウエスト側）に向けて置くと、どの向きで撮っても服がまっすぐ立った向きで測れます。</p>
+      <div class="field"><label for="markerCm">マーカーの黒い四角の一辺（cm）</label><input type="number" inputmode="decimal" id="markerCm" min="1" max="50" step="0.1">
+        <p class="note">ふつうは10。拡大・縮小して印刷したときや、画面に表示して使うときは、定規で測った長さを入れてください。</p></div>
+      <button class="btn" id="remeasureAll" style="width:100%">マーカーが写っている服をすべて測り直す</button>
     </div>
     <div class="set">
       <h3>保存容量</h3>
