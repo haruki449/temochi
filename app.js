@@ -310,7 +310,8 @@ async function findMarker(im, baseW) {
   const dc = toCanvas(im, 2000), k = baseW / dc.width;
   const det = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12' });
   const img = dc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, dc.width, dc.height);
-  const ms = det.detect(img);
+  // 自分のマーカー（ID 0）だけを使う。柄物の服が別のマーカーに見えることがあるため、ずれの少ないものに限る
+  const ms = det.detect(img).filter(m => m.id === 0 && m.hammingDistance <= 3);
   if (!ms.length) return null;
   const sides = c => [0, 1, 2, 3].map(i => Math.hypot(c[i].x - c[(i + 1) % 4].x, c[i].y - c[(i + 1) % 4].y));
   const mk = ms.map(m => ({ m, s: sides(m.corners) })).sort((p, q) => q.s.reduce((a, b) => a + b) - p.s.reduce((a, b) => a + b))[0];
@@ -863,14 +864,21 @@ const look = { ov: pref.get('ov', 10), tuck: pref.get('tuck', false) };
 // 舞台の座標（cm）。y=0 が肩の線、縦172cm・横129cm（縦横比 4:3）
 const ST = { top: -14, h: 172, w: 129 };
 const waistY = () => 56 - look.ov;
-// 写真の形から丈を出す。平置きの身幅・ウエスト幅は服による差が小さいので、そこを基準にして縦横比から丈を決める
-const STD_W = { tops: 52, outer: 56, bottoms: 40 };
-const LEN_RANGE = { tops: [48, 88], outer: [55, 120], bottoms: [35, 112] };
+// 写真の形から丈を出す。丈と身幅（ボトムスはウエスト幅）の比を使う
+// 商品写真や平置きで比は大きく違うので、トップス・アウターは比の差をゆるめ（平方根）、長ズボンはどれも100cm前後に寄せる
+const BASE_LEN = { tops: [66, 45, 80], outer: [75, 55, 115] }; // [比が1.6のときの丈, 最小, 最大]
 function autoLen(m, cat) {
   const w = cat === 'bottoms' ? m?.tw : m?.bw;
-  if (!STD_W[cat] || !w) return DEF_LEN[cat];
-  const [lo, hi] = LEN_RANGE[cat];
-  return Math.round(Math.max(lo, Math.min(hi, STD_W[cat] * (m.y1 - topY(m, cat)) / (w * m.a))) * 2) / 2;
+  if (!(cat === 'bottoms' || BASE_LEN[cat]) || !w) return DEF_LEN[cat];
+  const r = (m.y1 - topY(m, cat)) / (w * m.a);
+  let L;
+  if (cat === 'bottoms') L = Math.max(35, Math.min(106, r <= 2 ? 40 * r : 80 + (r - 2) * 22));
+  else {
+    const [base, lo, hi] = BASE_LEN[cat];
+    // キャミソールなどは肩の線が胸の位置になるので、身幅が広くなりすぎない丈に抑える
+    L = Math.min(Math.max(lo, Math.min(hi, base * Math.sqrt(r / 1.6))), r * (cat === 'outer' ? 65 : 55));
+  }
+  return Math.round(L * 2) / 2;
 }
 // 丈：手で選んだ値 → マーカーの実測 → 写真の形からの推定
 const lenOf = (it, cat) => !it ? DEF_LEN[cat] : it.len || (it.real && mainLen(it.m, it.real, cat)) || autoLen(it.m, cat);
