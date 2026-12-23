@@ -186,7 +186,7 @@ function measure(c) {
   const rows = new Array(h).fill(0), cols = new Array(w).fill(0);
   for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) if (d[(y * w + xx) * 4 + 3] > 200) { rows[y]++; cols[xx]++; }
   const rmax = Math.max(...rows), cmax = Math.max(...cols), a = c.width / c.height;
-  if (!rmax) return { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a, v: 2 };
+  if (!rmax) return { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a, v: 5 };
   const thick = v => v > rmax * 0.25;
   const y0 = rows.findIndex(thick), y1 = h - 1 - [...rows].reverse().findIndex(thick);
   const x0 = cols.findIndex(v => v > cmax * 0.2), x1 = w - 1 - [...cols].reverse().findIndex(v => v > cmax * 0.2);
@@ -213,16 +213,22 @@ function measure(c) {
     const med = v => v.length ? v.sort((p, q) => p - q)[v.length >> 1] : null;
     return { c: med(cs), w: med(ws) };
   };
-  const top = band(0, 0.05), body = band(0.8, 0.9);
+  const top = band(0.01, 0.07), body = band(0.8, 0.9);
+  // 胴の幅：袖がくっついている行は広く出るので、下側の行のうち狭いほうの値をとる
+  const torso = [];
+  for (let y = Math.round(y0 + (y1 - y0) * 0.55); y <= Math.round(y0 + (y1 - y0) * 0.96); y++) { if (!thick(rows[y])) continue; const r = run(y, cx * w); if (r) torso.push({ w: r.e - r.s + 1, c: (r.s + r.e + 1) / 2 }); }
+  torso.sort((p, q) => p.w - q.w);
+  const t25 = torso[torso.length >> 2];
   // 肩の線：フードや襟より下で、身幅の8割以上に広がる最初の行
   let ys = y0;
   if (body.w) for (let y = y0; y <= y1; y++) { if (!thick(rows[y])) continue; const r = run(y, cx * w); if (r && r.e - r.s + 1 >= body.w * 0.8) { ys = y; break; } }
   return {
-    y0: y0 / h, y1: (y1 + 1) / h, x0: x0 / w, x1: (x1 + 1) / w, cx, a, v: 4,
+    y0: y0 / h, y1: (y1 + 1) / h, x0: x0 / w, x1: (x1 + 1) / w, cx, a, v: 5,
     ys: ys / h,                           // トップス・アウターの肩の線
     tx: top.c != null ? top.c / w : cx,   // 首元（ボトムスはウエスト）の中心
     tw: top.w != null ? top.w / w : 0,    // ボトムスのウエスト幅
-    bw: body.w != null ? body.w / w : 0,  // トップスの身幅（裾の少し上）
+    bw: t25 ? t25.w / w : 0,              // トップス・アウターの身幅
+    bc: t25 ? t25.c / w : cx,             // 胴の中心
   };
 }
 // 切り抜き済みキャンバスから表示用の画像とサムネイルを作る。cmPerPx があれば実寸も出す
@@ -682,10 +688,7 @@ const SIZE_OPTS = {
   shoes: [['小さめ', 0.93], ['普通', 1], ['大きめ', 1.07]],
   acc: [['小さめ', 0.7], ['普通', 1], ['大きめ', 1.4]],
 };
-const sizeChips = (cat, len) => {
-  const cur = len || DEF_LEN[cat];
-  return `<div class="chips" data-group="size" data-single>${SIZE_OPTS[cat].map(([n, f]) => { const v = Math.round(DEF_LEN[cat] * f * 2) / 2; return `<button type="button" class="chip" data-val="${v}" aria-pressed="${Math.abs(v - cur) < 0.6}">${n}</button>`; }).join('')}</div>`;
-};
+const sizeChips = (cat, len, m) => `<div class="chips" data-group="size" data-single style="flex-wrap:wrap"><button type="button" class="chip" data-val="" aria-pressed="${!len}">自動（約${Math.round(autoLen(m, cat))}cm）</button>${SIZE_OPTS[cat].map(([n, f]) => { const v = Math.round(DEF_LEN[cat] * f * 2) / 2; return `<button type="button" class="chip" data-val="${v}" aria-pressed="${!!len && Math.abs(v - len) < 0.6}">${n}</button>`; }).join('')}</div>`;
 // 服の編集
 function openEdit(id) {
   const it = byId(id); if (!it) return;
@@ -701,7 +704,7 @@ function openEdit(id) {
     <div class="field"><span class="lb">種類</span>${radio('cat', it.cat)}</div>
     <div class="field"><span class="lb">色（自動判定。違えば直してください）</span>${colorToggles(it.colors || [])}</div>
     <div class="field"><span class="lb">季節（選ばなければ通年）</span>${toggles('seasons', SEASONS, it.seasons || [])}</div>
-    <div class="field"><span class="lb">丈・大きさ（コーデ画面で使います）</span>${it.real ? `<p class="measured">マーカーで測った寸法：${dimsText(it)}</p>` : ''}${it.orig && it.cut ? `<button type="button" class="btn field" id="eRemeasure" style="width:100%">マーカーで測り直す</button>` : ''}<div id="eSizeBox" ${it.real ? 'hidden' : ''}>${sizeChips(it.cat, it.len)}</div>
+    <div class="field"><span class="lb">丈・大きさ（コーデ画面で使います）</span>${it.real ? `<p class="measured">マーカーで測った寸法：${dimsText(it)}</p>` : ''}${it.orig && it.cut ? `<button type="button" class="btn field" id="eRemeasure" style="width:100%">マーカーで測り直す</button>` : ''}<div id="eSizeBox" ${it.real ? 'hidden' : ''}>${sizeChips(it.cat, it.len, it.m)}</div>
       <details class="note"><summary>cmで細かく指定する</summary>
         <input type="number" inputmode="decimal" id="eLen" min="1" max="300" step="0.5" value="${it.len || ''}" placeholder="例 ${DEF_LEN[it.cat]}" style="margin-top:6px">
         <p>トップス・アウターは着丈（襟の付け根から裾）、ボトムスは総丈、靴はサイズ。</p></details></div>
@@ -710,8 +713,10 @@ function openEdit(id) {
     <div class="btns field"><button class="btn pri" id="eSave">保存</button><button class="btn" id="eWear">今日着た</button></div>
     <div class="btns"><button class="btn" id="eCoord">これでコーデを組む</button><button class="btn warn" id="eDel">削除</button></div>`);
   $('#eSizeBox').addEventListener('click', e => { const b = e.target.closest('[data-val]'); if (b) $('#eLen').value = b.dataset.val; });
+  let shownCat = it.cat;
   $('[data-group=cat]', sheet).addEventListener('click', () => setTimeout(() => {
-    const c = groupVals('cat')[0] || it.cat; $('#eLen').value = ''; $('#eLen').placeholder = '例 ' + DEF_LEN[c]; $('#eSizeBox').innerHTML = sizeChips(c, 0);
+    const c = groupVals('cat')[0] || it.cat; if (c === shownCat) return;
+    shownCat = c; $('#eLen').value = c === it.cat ? it.len || '' : ''; $('#eLen').placeholder = '例 ' + DEF_LEN[c]; $('#eSizeBox').innerHTML = sizeChips(c, Number($('#eLen').value), it.m);
   }));
   const collect = () => ({ ...it, name: $('#eName').value.trim(), cat: groupVals('cat')[0] || it.cat, colors: groupVals('colors'), seasons: groupVals('seasons'), memo: $('#eMemo').value, len: Number($('#eLen').value) || 0 });
   // 向きの変更は保存するときにまとめて画像へ反映する（それまではプレビューだけ回す）
@@ -858,15 +863,32 @@ const look = { ov: pref.get('ov', 10), tuck: pref.get('tuck', false) };
 // 舞台の座標（cm）。y=0 が肩の線、縦172cm・横129cm（縦横比 4:3）
 const ST = { top: -14, h: 172, w: 129 };
 const waistY = () => 56 - look.ov;
-const lenOf = (it, cat) => it?.len || DEF_LEN[cat];
-const floorY = sel => waistY() + lenOf(byId(sel.bottoms), 'bottoms') + 8;
+// 写真の形から丈を出す。平置きの身幅・ウエスト幅は服による差が小さいので、そこを基準にして縦横比から丈を決める
+const STD_W = { tops: 52, outer: 56, bottoms: 40 };
+const LEN_RANGE = { tops: [48, 88], outer: [55, 120], bottoms: [35, 112] };
+function autoLen(m, cat) {
+  const w = cat === 'bottoms' ? m?.tw : m?.bw;
+  if (!STD_W[cat] || !w) return DEF_LEN[cat];
+  const [lo, hi] = LEN_RANGE[cat];
+  return Math.round(Math.max(lo, Math.min(hi, STD_W[cat] * (m.y1 - topY(m, cat)) / (w * m.a))) * 2) / 2;
+}
+// 丈：手で選んだ値 → マーカーの実測 → 写真の形からの推定
+const lenOf = (it, cat) => !it ? DEF_LEN[cat] : it.len || (it.real && mainLen(it.m, it.real, cat)) || autoLen(it.m, cat);
+// ボトムスのウエストの高さ。短いトップスでも間が空かないようにする
+function waistAt(sel) {
+  const top = byId(sel.tops);
+  if (!top) return waistY();
+  const b = placeCm(top, 'tops', sel);
+  return Math.min(waistY(), b.t + b.h * (top.m?.y1 ?? 1) - 4);
+}
+const floorY = sel => waistAt(sel) + lenOf(byId(sel.bottoms), 'bottoms') + 8;
 const zOf = cat => ({ outer: 5, acc: 5, tops: look.tuck ? 2 : 3, bottoms: look.tuck ? 3 : 2, shoes: 1 })[cat];
 // 服1着の位置と大きさ（cm）
 function placeCm(it, cat, sel) {
   const m = it.m || { y0: 0, y1: 1, x0: 0, x1: 1, cx: 0.5, a: 1 };
   const L = lenOf(it, cat), yt = topY(m, cat);
   let H, W;
-  if (it.real) { const f = it.len && it.mlen ? it.len / it.mlen : 1; H = it.real.h * f; W = it.real.w * f; } // マーカーで測った実寸
+  if (it.real) { const ml = mainLen(m, it.real, cat), f = it.len && ml ? it.len / ml : 1; H = it.real.h * f; W = it.real.w * f; } // マーカーで測った実寸
   else if (cat === 'shoes') { W = L / Math.max(0.05, m.x1 - m.x0); H = W / m.a; } // 靴は横幅が足の長さ
   else { H = L / Math.max(0.05, m.y1 - yt); W = H * m.a; }
   let cx = ST.w / 2, top;
@@ -874,10 +896,10 @@ function placeCm(it, cat, sel) {
     const s = cat === 'outer' ? 0.5 : 0.6; H *= s; W *= s;
     cx = ST.w * (cat === 'outer' ? 0.17 : 0.85); top = -10 - m.y0 * H;
   } else if (cat === 'tops') top = -yt * H; // 肩の線を y=0 に
-  else if (cat === 'bottoms') top = waistY() - m.y0 * H;
+  else if (cat === 'bottoms') top = waistAt(sel) - m.y0 * H;
   else top = floorY(sel) - m.y1 * H;
-  // トップス・アウターは首元、ボトムスはウエストの中心をそろえる
-  const ax = ['tops', 'outer', 'bottoms'].includes(cat) ? (m.tx ?? m.cx) : m.cx;
+  // トップス・アウターは胴の中心、ボトムスはウエストの中心をそろえる
+  const ax = cat === 'bottoms' ? (m.tx ?? m.cx) : cat === 'tops' || cat === 'outer' ? (m.bc ?? m.tx ?? m.cx) : m.cx;
   return { l: cx - ax * W, t: top, w: W, h: H };
 }
 // 選んだ服がちょうど収まる表示範囲（cm、縦横比 3:4）
@@ -894,7 +916,16 @@ function viewOf(sel) {
 }
 let vpNow = { x: 0, y: ST.top, w: ST.w, h: ST.h };
 const boxCss = (b, vp) => ({ left: `${((b.l - vp.x) / vp.w * 100).toFixed(2)}%`, top: `${((b.t - vp.y) / vp.h * 100).toFixed(2)}%`, width: `${(b.w / vp.w * 100).toFixed(2)}%`, height: `${(b.h / vp.h * 100).toFixed(2)}%` });
-const place = (it, cat, sel, vp) => { const c = boxCss(placeCm(it, cat, sel), vp); return `left:${c.left};top:${c.top};width:${c.width};height:${c.height};z-index:${zOf(cat)}`; };
+// 裾をインするときは、ウエストより下の胴の部分だけを隠す（横に下がる袖は残す）
+function tuckClip(it, cat, sel, b) {
+  const m = it.m;
+  if (cat !== 'tops' || !look.tuck || !byId(sel.bottoms) || !m?.bw) return 'none';
+  const pct = v => (Math.max(0, Math.min(1, v)) * 100).toFixed(2) + '%';
+  const y = pct((waistAt(sel) + 3 - b.t) / b.h), l = pct((m.bc ?? m.cx) - m.bw / 2 - 0.02), r = pct((m.bc ?? m.cx) + m.bw / 2 + 0.02);
+  return `polygon(0 0,100% 0,100% 100%,${r} 100%,${r} ${y},${l} ${y},${l} 100%,0 100%)`;
+}
+function figStyle(it, cat, sel, vp) { const b = placeCm(it, cat, sel); return { ...boxCss(b, vp), clipPath: tuckClip(it, cat, sel, b) }; }
+const place = (it, cat, sel, vp) => { const c = figStyle(it, cat, sel, vp); return `left:${c.left};top:${c.top};width:${c.width};height:${c.height};clip-path:${c.clipPath};z-index:${zOf(cat)}`; };
 const figHTML = (cat, sel, vp) => { const it = byId(sel[cat]); return it ? `<img class="fig" data-cat="${cat}" src="${imgUrl(it, true)}" style="${place(it, cat, sel, vp)}" alt="${esc(it.name || catName(cat))}" draggable="false">` : ''; };
 const laneCats = () => CATS.map(c => ({ ...c, list: items.filter(i => i.cat === c.id && inSeason(i)).sort((a, b) => b.created - a.created) })).filter(c => c.list.length);
 const LOCK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
@@ -945,7 +976,7 @@ function swapCat(cat, dir) {
   for (const el of $$('.fig:not(.leaving)', st)) {
     const c = el.dataset.cat, it = byId(coord.sel[c]); if (!it) continue;
     el.style.transition = 'left .25s ease, top .25s ease, width .25s ease, height .25s ease';
-    Object.assign(el.style, boxCss(placeCm(it, c, coord.sel), vpNow));
+    Object.assign(el.style, figStyle(it, c, coord.sel, vpNow));
   }
   const html = figHTML(cat, coord.sel, vpNow);
   if (html) {
@@ -1175,9 +1206,11 @@ document.addEventListener('keydown', e => {
 async function load() { [items, outfits] = await Promise.all([getAll('items'), getAll('outfits')]); migrate(); }
 // 以前の版で登録した服に、服本体の範囲と中心の情報を足す
 async function migrate() {
-  const old = items.filter(i => i.m?.v !== 4);
+  const old = items.filter(i => i.m?.v !== 5);
   for (const it of old) {
     try {
+      // v4は画像はそのままで、測り直すだけ
+      if (it.m?.v === 4) { it.m = measure(toCanvas(await loadImg(it.img), 900)); await put('items', it); continue; }
       // 横向き・逆さまのズボンは縦に直す
       if (it.cat === 'bottoms') {
         const deg = bottomsTurn(toCanvas(await loadImg(it.cut || it.img), 900));
