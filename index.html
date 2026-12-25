@@ -93,6 +93,12 @@ textarea{min-height:72px;resize:vertical}
 .brush{display:none;position:absolute;border:2px solid var(--acc);border-radius:50%;pointer-events:none;box-shadow:0 0 0 1px #fff}
 .sliders{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0 14px;font-size:13px;color:var(--sub)}
 .sliders input,.field input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+/* 大きさの基準を合わせる */
+.qwrap{position:relative;width:100%;margin:0 auto;border-radius:12px;overflow:hidden;background:var(--card)}
+.qwrap #qCv{display:block;width:100%;height:100%}
+.qwrap svg{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+#qLoupe{position:absolute;top:8px;width:110px;height:110px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.4);pointer-events:none}
+#qLoupe[hidden]{display:none}
 /* シート */
 dialog.sheet{border:0;padding:0;margin:auto auto 0;width:100%;max-width:560px;max-height:92vh;border-radius:20px 20px 0 0;background:var(--bg);color:var(--ink);overflow:auto}
 dialog.sheet::backdrop{background:rgba(0,0,0,.45)}
@@ -165,8 +171,9 @@ details.note summary{cursor:pointer;min-height:36px;display:flex;align-items:cen
       <div class="prog" id="preProg" hidden><i></i></div>
     </div>
     <div class="set">
-      <h3>実寸を測る（計測マーカー）</h3>
-      <p class="note">マーカーを印刷して服の横に置き、真上から撮ると、着丈や身幅をcmで自動で測ります。コーデ画面も実寸で表示されます。</p>
+      <h3>実寸を測る</h3>
+      <p class="note">ふだんは、服の横にA4の紙・千円札・カードのどれかを置いて撮るだけで測れます。服を登録するときに選んでください。下のマーカーは、四隅の確認なしで測りたいとき用です。</p>
+      <p class="note">マーカーを印刷して服の横に置き撮ると、着丈や身幅をcmで自動で測ります。コーデ画面も実寸で表示されます。</p>
       <a class="btn" href="marker.html" style="display:grid;place-items:center;text-decoration:none">マーカーを印刷する</a>
       <p class="note" style="margin-top:12px">マーカーの矢印（↑）を服の上（襟・ウエスト側）に向けて置くと、どの向きで撮っても服がまっすぐ立った向きで測れます。</p>
       <div class="field"><label for="markerCm">マーカーの黒い四角の一辺（cm）</label><input type="number" inputmode="decimal" id="markerCm" min="1" max="50" step="0.1">
@@ -207,6 +214,7 @@ details.note summary{cursor:pointer;min-height:36px;display:flex;align-items:cen
 </nav>
 
 <dialog class="sheet" id="sheet"><div class="in" id="sheetIn"></div></dialog>
+<dialog class="sheet" id="quad"><div class="in" id="quadIn"></div></dialog>
 <div class="toast" id="toast" role="status"></div>
 
 <script type="module" src="app.js"></script>

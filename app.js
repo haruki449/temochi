@@ -258,7 +258,8 @@ function loadAruco() {
   return arP;
 }
 // マーカーの4辺それぞれで縁を細かく探して直線を当てはめ、その交点を角にする（1px未満の精度）
-function refineCorners(img, corners) {
+// edge: 'dark'=内側が暗い（マーカー）、'light'=内側が明るい（白い紙）、'any'=どちらでも
+function refineCorners(img, corners, edge = 'dark', tol = 4) {
   const { width: W, height: H, data: d } = img;
   const gray = (x, y) => {
     if (x < 0 || y < 0 || x >= W - 1 || y >= H - 1) return null;
@@ -280,8 +281,8 @@ function refineCorners(img, corners) {
       let best = -1, bs = 0; const prof = [];
       for (let s = -R; s <= R; s += 0.25) { const v = gray(px + nx * s, py + ny * s); prof.push(v); }
       if (prof.some(v => v === null)) continue;
-      for (let j = 1; j < prof.length - 1; j++) { const gr = prof[j + 1] - prof[j - 1]; if (gr > best) { best = gr; bs = j; } }
-      if (best < 20 || bs <= 1 || bs >= prof.length - 2) continue;
+      for (let j = 1; j < prof.length - 1; j++) { const g1 = prof[j + 1] - prof[j - 1], gr = edge === 'light' ? -g1 : edge === 'any' ? Math.abs(g1) : g1; if (gr > best) { best = gr; bs = j; } }
+      if (best < (edge === 'dark' ? 20 : 6) || bs <= 1 || bs >= prof.length - 2) continue;
       const gm = prof[bs] - prof[bs - 2], g0 = prof[bs + 1] - prof[bs - 1], gp = prof[bs + 2] - prof[bs];
       const den = gm - 2 * g0 + gp, off = den ? 0.5 * (gm - gp) / den : 0; // 放物線で頂点を補間
       const s = -R + (bs + Math.max(-1, Math.min(1, off))) * 0.25;
@@ -302,7 +303,7 @@ function refineCorners(img, corners) {
     out.push({ x: L1.x + L1.dx * t, y: L1.y + L1.dy * t });
   }
   // 元の角から大きく外れたら使わない
-  return out.every((p, i) => Math.hypot(p.x - corners[i].x, p.y - corners[i].y) < 4) ? out : null;
+  return out.every((p, i) => Math.hypot(p.x - corners[i].x, p.y - corners[i].y) < tol) ? out : null;
 }
 // 写真からマーカーを探す。見つかれば、base キャンバス上の角の座標と1pxあたりのcmを返す
 async function findMarker(im, baseW) {
@@ -324,16 +325,177 @@ async function findMarker(im, baseW) {
   const center = { x: corners.reduce((a, p) => a + p.x, 0) / 4, y: corners.reduce((a, p) => a + p.y, 0) / 4 };
   const side = sides(corners).reduce((a, b) => a + b) / 4;
   return {
-    corners, center, side,
-    cmPerPx: markerCm() / side,
+    corners, center, w: markerCm(), h: markerCm(), grow: 1.7,
     tilt: Math.max(...mk.s) / Math.min(...mk.s) > 1.8,
   };
 }
-// マーカー（と白い余白）を切り抜きから消す
+// ---------- 大きさの決まった物（A4の紙・千円札・カード）で測る ----------
+const REFS = {
+  a4: { name: 'A4の紙', w: 29.7, h: 21 },
+  yen: { name: '千円札', w: 15, h: 7.6 },
+  card: { name: 'カード', w: 8.56, h: 5.398 },
+};
+const quadArea = q => Math.abs(q.reduce((a, p, i) => { const n = q[(i + 1) % q.length]; return a + p.x * n.y - n.x * p.y; }, 0)) / 2;
+const meanPt = q => ({ x: q.reduce((a, p) => a + p.x, 0) / q.length, y: q.reduce((a, p) => a + p.y, 0) / q.length });
+// 画面上で時計回りに並べる
+const clockwise = q => { const c = meanPt(q); return [...q].sort((a, b) => Math.atan2(a.y - c.y, a.x - c.x) - Math.atan2(b.y - c.y, b.x - c.x)); };
+const isConvex = q => q.every((p, i) => { const a = q[(i + 1) % 4], b = q[(i + 2) % 4]; return (a.x - p.x) * (b.y - a.y) - (a.y - p.y) * (b.x - a.x) > 0; });
+// 斜めに写った四角形の、本当の縦横比（辺0-1 ÷ 辺1-2）とカメラの傾きを求める。焦点距離はスマホの標準レンズを仮定
+function quadPose(q, W, H) {
+  const M = solveH([{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }], q.map(p => ({ x: p.x - W / 2, y: p.y - H / 2 })));
+  if (!M) return null;
+  const F = 0.74 * Math.max(W, H), a = [M[0] / F, M[3] / F, M[6]], b = [M[1] / F, M[4] / F, M[7]];
+  const la = Math.hypot(...a), lb = Math.hypot(...b);
+  const n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  return { ratio: la / lb, tilt: Math.acos(Math.min(1, Math.abs(n[2]) / Math.hypot(...n))) * 180 / Math.PI };
+}
+// 四隅と物の種類から、測定に使う情報を作る。長い辺がどちらかは、傾きを考えた縦横比で決める
+function refFrom(q, type, W, H) {
+  let c = clockwise(q); const R = REFS[type], pose = isConvex(c) && quadPose(c, W, H);
+  if (!pose) return null;
+  let ratio = pose.ratio;
+  if (ratio < 1) { c = [c[1], c[2], c[3], c[0]]; ratio = 1 / ratio; }
+  return { corners: c, center: meanPt(c), w: R.w, h: R.h, grow: type === 'a4' ? 1.05 : 1.08, keepUp: true, angle: pose.tilt, off: Math.abs(Math.log(ratio / (R.w / R.h))) };
+}
+// 点の集まりを囲む四角形。凸包から、消しても面積があまり増えない辺を順に消す
+function hullQuad(pts) {
+  pts.sort((a, b) => a.x - b.x || a.y - b.y);
+  const cr = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = v => { const r = []; for (const p of v) { while (r.length > 1 && cr(r[r.length - 2], r[r.length - 1], p) <= 0) r.pop(); r.push(p); } r.pop(); return r; };
+  const hull = [...half(pts), ...half([...pts].reverse())];
+  if (hull.length < 4) return null;
+  const area = quadArea(hull); let q = hull;
+  while (q.length > 4) {
+    let best = null; const n = q.length;
+    for (let i = 0; i < n; i++) {
+      const a = q[(i + n - 1) % n], b = q[i], c = q[(i + 1) % n], d = q[(i + 2) % n];
+      const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - d.x, vy = c.y - d.y, det = ux * vy - uy * vx;
+      if (Math.abs(det) < 1e-9) continue;
+      const t = ((c.x - b.x) * vy - (c.y - b.y) * vx) / det;
+      if (t < 0) continue;
+      const p = { x: b.x + ux * t, y: b.y + uy * t };
+      if ((p.x - c.x) * vx + (p.y - c.y) * vy < 0) continue; // 反対側で交わる辺は消せない
+      const add = Math.abs(cr(b, p, c)) / 2;
+      if (!best || add < best.add) best = { add, i, p };
+    }
+    if (!best) return null;
+    q = q.map((v, k) => k === best.i ? best.p : v); q.splice((best.i + 1) % n, 1);
+  }
+  return { quad: q, hull: area, fill: area / quadArea(q) };
+}
+// 写真の中から紙などの四角形を探す。明るさのしきい値を変えながら、四角い塊を選ぶ
+function findSheet(im, type, baseW) {
+  const c = toCanvas(im, 640), W = c.width, H = c.height, N = W * H, R = REFS[type];
+  const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const lum = new Uint8Array(N), sat = new Uint8Array(N);
+  for (let i = 0; i < N; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2]; lum[i] = r * 0.299 + g * 0.587 + b * 0.114; sat[i] = Math.max(r, g, b) - Math.min(r, g, b); }
+  const minA = N * (type === 'a4' ? 0.006 : type === 'yen' ? 0.002 : 0.0008), maxA = N * 0.4;
+  let best = null;
+  for (const dark of type === 'a4' ? [false] : [false, true]) for (let th = 70; th <= 246; th += 8) {
+    const seen = new Uint8Array(N), on = i => dark ? lum[i] < th : lum[i] >= th;
+    for (let s0 = 0; s0 < N; s0++) {
+      if (seen[s0] || !on(s0)) continue;
+      const st = [s0], edge = []; seen[s0] = 1; let n = 0, ss = 0, border = false;
+      while (st.length) {
+        const p = st.pop(), x = p % W, y = (p / W) | 0; n++; ss += sat[p]; let e = false;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1) { border = true; continue; }
+        for (const q of [p - 1, p + 1, p - W, p + W]) if (!on(q)) e = true; else if (!seen[q]) { seen[q] = 1; st.push(q); }
+        if (e) edge.push(p);
+      }
+      if (border || n < minA || n > maxA) continue;
+      const pts = []; for (const p of edge) { const x = p % W, y = (p / W) | 0; pts.push({ x, y }, { x: x + 1, y }, { x, y: y + 1 }, { x: x + 1, y: y + 1 }); }
+      const h = hullQuad(pts); if (!h || h.fill < 0.93 || n / h.hull < 0.88) continue;
+      const r = refFrom(h.quad, type, W, H); if (!r || r.off > 0.22 || r.angle > 65) continue;
+      const score = h.fill * (n / h.hull) - r.off * 0.8 - (type === 'a4' ? ss / n / 255 : 0) + Math.min(0.1, n / N);
+      if (!best || score > best.score) best = { score, quad: clockwise(h.quad) };
+    }
+  }
+  if (!best) return null;
+  const k = baseW / W;
+  return refineQuad(im, best.quad.map(p => ({ x: p.x * k, y: p.y * k })), type, baseW, 0.012) || best.quad.map(p => ({ x: p.x * k, y: p.y * k }));
+}
+// おおよその四隅を、写真の縁に合わせて細かく直す
+function refineQuad(im, quad, type, baseW, tol) {
+  const c = toCanvas(im, 2000), k = c.width / baseW;
+  const img = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+  const r = refineCorners(img, clockwise(quad).map(p => ({ x: p.x * k, y: p.y * k })), type === 'a4' ? 'light' : 'any', Math.max(c.width, c.height) * tol);
+  return r && r.map(p => ({ x: p.x / k, y: p.y / k }));
+}
+// 四隅を確かめて直す画面。{ quad（写真の幅を1とした座標）, type } か、測らないときは null を返す
+async function askQuad(im, type) {
+  const base = toCanvas(im, 1280), W = base.width, H = base.height, dlg = $('#quad');
+  let q, found;
+  const detect = () => {
+    const r = findSheet(im, type, W); found = !!r;
+    if (r) { q = r; return; }
+    const w = W * 0.3, h = w * REFS[type].h / REFS[type].w, x = W / 2, y = H / 2;
+    q = [{ x: x - w / 2, y: y - h / 2 }, { x: x + w / 2, y: y - h / 2 }, { x: x + w / 2, y: y + h / 2 }, { x: x - w / 2, y: y + h / 2 }];
+  };
+  $('#quadIn').innerHTML = `<h2>大きさの基準を合わせる</h2>
+    <div class="chips" id="qType">${Object.entries(REFS).map(([k, r]) => `<button type="button" class="chip" data-ref="${k}">${r.name}</button>`).join('')}</div>
+    <p class="note" id="qMsg" role="status"></p>
+    <div class="qwrap" id="qWrap"><canvas id="qCv" width="${W}" height="${H}"></canvas><svg id="qSvg" viewBox="0 0 ${W} ${H}"></svg><canvas id="qLoupe" width="240" height="240" hidden></canvas></div>
+    <div class="btns" style="margin-top:12px"><button class="btn" id="qSkip">測らない</button><button class="btn pri" id="qOk">この枠で測る</button></div>`;
+  $('#qCv').getContext('2d').drawImage(base, 0, 0);
+  const svg = $('#qSvg'), wrap = $('#qWrap'), loupe = $('#qLoupe');
+  wrap.style.aspectRatio = `${W}/${H}`; wrap.style.maxWidth = `calc(56vh * ${W / H})`;
+  let active = -1, touched = false;
+  const draw = () => {
+    const u = W / (svg.clientWidth || 340), ps = clockwise(q).map(p => `${p.x},${p.y}`).join(' ');
+    svg.innerHTML = `<polygon points="${ps}" fill="rgba(255,90,54,.18)" stroke="#fff" stroke-width="${4 * u}"/><polygon points="${ps}" fill="none" stroke="#ff5a36" stroke-width="${2 * u}"/>` +
+      q.map((p, i) => `<circle cx="${p.x}" cy="${p.y}" r="${(i === active ? 5 : 11) * u}" fill="${i === active ? 'none' : 'rgba(255,90,54,.35)'}" stroke="#fff" stroke-width="${2 * u}"/>`).join('');
+    loupe.hidden = active < 0;
+    if (active >= 0) {
+      const x = loupe.getContext('2d'), p = q[active], r = 34 * u;
+      x.fillStyle = '#888'; x.fillRect(0, 0, 240, 240); x.drawImage(base, p.x - r, p.y - r, r * 2, r * 2, 0, 0, 240, 240);
+      x.strokeStyle = '#ff5a36'; x.lineWidth = 2; x.beginPath(); x.moveTo(120, 90); x.lineTo(120, 150); x.moveTo(90, 120); x.lineTo(150, 120); x.stroke();
+      loupe.style.left = p.x < W / 2 ? 'auto' : '8px'; loupe.style.right = p.x < W / 2 ? '8px' : 'auto';
+    }
+  };
+  const say = () => {
+    const r = refFrom(q, type, W, H), n = REFS[type].name;
+    $('#qMsg').textContent = !r ? '枠の形が四角形になっていません。四隅を直してください。'
+      : r.angle > 55 ? 'かなり斜めです。誤差が大きくなるので、もう少し上から撮るのがおすすめです。'
+      : r.off > 0.2 ? `枠の形が${n}と合っていません。四隅の位置か、物の種類を確かめてください。`
+      : found ? `${n}を見つけました。四隅がずれていたら、指で動かして直せます。` : `四隅を${n}の角に合わせてください。`;
+    $('#qOk').disabled = !r || (!found && !touched); // 見つからないときは、枠を合わせるまで測れない
+  };
+  const start = () => {
+    for (const b of $$('#qType .chip')) b.setAttribute('aria-pressed', String(b.dataset.ref === type));
+    detect(); draw(); say();
+    if (!found) $('#qMsg').textContent = `${REFS[type].name}を自動で見つけられませんでした。四隅を指で動かして合わせてください。`;
+  };
+  dlg.showModal(); start();
+  let drag = null;
+  const at = e => { const r = svg.getBoundingClientRect(); return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height }; };
+  svg.onpointerdown = e => {
+    if (drag) return; e.preventDefault(); const p = at(e);
+    active = q.map((v, i) => [Math.hypot(v.x - p.x, v.y - p.y), i]).sort((a, b) => a[0] - b[0])[0][1];
+    drag = { id: e.pointerId, p, o: { ...q[active] } }; svg.setPointerCapture(e.pointerId); draw();
+  };
+  svg.onpointermove = e => {
+    if (!drag || e.pointerId !== drag.id) return; const p = at(e);
+    q[active] = { x: Math.max(0, Math.min(W, drag.o.x + p.x - drag.p.x)), y: Math.max(0, Math.min(H, drag.o.y + p.y - drag.p.y)) }; touched = true; draw();
+  };
+  svg.onpointerup = svg.onpointercancel = e => { if (drag && e.pointerId === drag.id) { drag = null; active = -1; draw(); found = false; say(); } };
+  $('#qType').onclick = e => { const b = e.target.closest('[data-ref]'); if (b) { type = b.dataset.ref; pref.set('ref', type); touched = false; start(); } };
+  return new Promise(res => {
+    const done = v => { dlg.oncancel = null; dlg.close(); res(v); };
+    dlg.oncancel = e => { e.preventDefault(); done(null); };
+    $('#qSkip').onclick = () => done(null);
+    $('#qOk').onclick = () => {
+      if (touched) q = refineQuad(im, q, type, W, 0.005) || q; // 指で合わせたときの小さなずれを直す
+      done({ type, quad: q.map(p => ({ x: p.x / W, y: p.y / W })) });
+    };
+  });
+}
+const refOn = (a, base) => refFrom(a.quad.map(p => ({ x: p.x * base.width, y: p.y * base.width })), a.type, base.width, base.height);
+
+// マーカー（と白い余白）や紙を切り抜きから消す
 function eraseMarker(c, mk) {
   const x = c.getContext('2d'), { x: cx, y: cy } = mk.center;
   x.save(); x.globalCompositeOperation = 'destination-out'; x.beginPath();
-  mk.corners.forEach((p, i) => { const px = cx + (p.x - cx) * 1.7, py = cy + (p.y - cy) * 1.7; i ? x.lineTo(px, py) : x.moveTo(px, py); });
+  mk.corners.forEach((p, i) => { const px = cx + (p.x - cx) * mk.grow, py = cy + (p.y - cy) * mk.grow; i ? x.lineTo(px, py) : x.moveTo(px, py); });
   x.closePath(); x.fill(); x.restore();
 }
 // 服から離れた小さな塊（マーカーの紙など）を消す。avoid の点を含む塊は必ず消す
@@ -458,76 +620,90 @@ function alphaBox(c) {
   for (let y = 0; y < c.height; y += 2) for (let x = 0; x < c.width; x += 2) if (d[(y * c.width + x) * 4 + 3] > 128) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   return x1 < 0 ? null : { x0, y0, x1, y1 };
 }
-// マーカーが正方形に写るように、元写真と切り抜きの両方を真上から見た形に直す
+// 基準（マーカーや紙）が本当の形に写るように、元写真と切り抜きの両方を真上から見た形に直す
 function rectify(base, cut, mk) {
-  const c = mk.corners, ctr = mk.center;
-  // 角はマーカーに印刷された左上から時計回りの順で返る。それを画面の左上・右上・右下・左下に写せば、
-  // マーカーの「上」が画面の上に来る（服の上をマーカーの上にそろえて置けば、どの向きで撮っても服が立つ）
-  const h = mk.side / 2;
-  const dst = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ x: ctr.x + x * h, y: ctr.y + y * h }));
-  const Hf = solveH(c, dst); if (!Hf) return null;
-  // 服とマーカーが入る範囲を、変換後の座標で求める
+  const c = mk.corners, ctr = mk.center, s = Math.sqrt(quadArea(c) / (mk.w * mk.h)); // s: 1cmあたりのpx
   const box = alphaBox(cut); if (!box) return null;
-  const pts = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]].map(([x, y]) => applyH(Hf, x, y)).concat(dst.map(p => ({ ...p, w: 1 })));
-  if (pts.some(p => !(p.w > 0) || !isFinite(p.x) || !isFinite(p.y))) return null; // 地平線を越えるほど傾いている
-  const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x)), minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
-  const pad = Math.max(maxX - minX, maxY - minY) * 0.03;
-  const bw = maxX - minX + pad * 2, bh = maxY - minY + pad * 2;
-  const k = Math.min(1.5, 1600 / Math.max(bw, bh));
+  // マーカーの角は印刷された左上から時計回りの順で返る。それを画面の左上・右上・右下・左下に写せば、
+  // マーカーの「上」が画面の上に来る（服の上をマーカーの上にそろえて置けば、どの向きで撮っても服が立つ）
+  const rect = rot => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => {
+    const X = x * mk.w / 2 * s, Y = y * mk.h / 2 * s;
+    return { x: ctr.x + X * Math.cos(rot) - Y * Math.sin(rot), y: ctr.y + X * Math.sin(rot) + Y * Math.cos(rot) };
+  });
+  let dst = rect(0), Hf = solveH(c, dst); if (!Hf) return null;
+  if (mk.keepUp) {
+    // 紙は適当な向きに置かれるので、写真の中での服の向きを変えないように回す
+    const x = (box.x0 + box.x1) / 2, y = (box.y0 + box.y1) / 2, e = (box.y1 - box.y0) * 0.25;
+    const p = applyH(Hf, x, y - e), r = applyH(Hf, x, y + e);
+    dst = rect(-Math.PI / 2 - Math.atan2(p.y - r.y, p.x - r.x)); Hf = solveH(c, dst); if (!Hf) return null;
+  }
+  const map = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => applyH(Hf, x, y));
+  const sign = applyH(Hf, ctr.x, ctr.y).w > 0 ? 1 : -1, ok = v => v.every(p => p.w * sign > 0 && isFinite(p.x) && isFinite(p.y));
+  const bb = v => [Math.min(...v.map(p => p.x)), Math.min(...v.map(p => p.y)), Math.max(...v.map(p => p.x)), Math.max(...v.map(p => p.y))];
+  const g = map(box.x0, box.y0, box.x1, box.y1);
+  if (!ok(g)) return null; // 地平線を越えるほど傾いている
+  // 服と基準が入る範囲。AIが服を消しすぎても元写真から戻せるよう、まわりも広めに残す
+  const b = bb([...g, ...dst]), m = Math.max(b[2] - b[0], b[3] - b[1]) * 0.6, all = map(0, 0, base.width, base.height);
+  let [minX, minY, maxX, maxY] = [b[0] - m, b[1] - m, b[2] + m, b[3] + m];
+  if (ok(all)) { const a = bb(all); minX = Math.max(minX, a[0]); minY = Math.max(minY, a[1]); maxX = Math.min(maxX, a[2]); maxY = Math.min(maxY, a[3]); }
+  const bw = maxX - minX, bh = maxY - minY, k = Math.min(1.5, 2000 / Math.max(bw, bh));
   const W = Math.max(1, Math.round(bw * k)), H = Math.max(1, Math.round(bh * k));
-  const fin = dst.map(p => ({ x: (p.x - minX + pad) * k, y: (p.y - minY + pad) * k }));
+  const fin = dst.map(p => ({ x: (p.x - minX) * k, y: (p.y - minY) * k }));
   const Hinv = solveH(fin, c); if (!Hinv) return null;
-  return {
-    base: warp(base, Hinv, W, H), cut: warp(cut, Hinv, W, H),
-    mk: { corners: fin, center: { x: (ctr.x - minX + pad) * k, y: (ctr.y - minY + pad) * k }, cmPerPx: markerCm() / (mk.side * k) },
-  };
+  return { base: warp(base, Hinv, W, H), cut: warp(cut, Hinv, W, H), mk: { corners: fin, center: meanPt(fin), cmPerPx: 1 / (s * k) } };
 }
 
-// マーカーで傾きと向きを直し、マーカー自体を切り抜きから消す
+// 基準で傾きと大きさを直し、基準自体を切り抜きから消す
 function applyMarker(base, cut, mk) {
   const r = rectify(base, cut, mk);
-  if (r) { base = r.base; cut = r.cut; mk = { ...mk, ...r.mk }; }
-  eraseMarker(cut, mk); keepMain(cut, mk.center);
-  return { base, cut, mk };
+  if (!r) throw new Error('傾きが大きすぎるか、服が見つからないため測れませんでした');
+  mk = { ...mk, ...r.mk };
+  eraseMarker(r.cut, mk); keepMain(r.cut, mk.center);
+  return { base: r.base, cut: r.cut, mk };
 }
-// 登録済みの服を、元の写真に写っているマーカーで測り直す
-async function remeasure(it) {
+// 登録済みの服を、元の写真に写っているマーカーや紙で測り直す。手で入れた丈（len）は変えない
+async function remeasure(it, ask) {
   if (!it.orig) throw new Error('元の写真が残っていません。撮り直して登録してください');
+  if (!it.cut) throw new Error('背景を消していない写真は測れません');
   const im = await loadImg(it.orig);
-  let base = toCanvas(im, 1e5);
-  let cut = it.cut ? toCanvas(await loadImg(it.cut), 1e5) : null;
-  if (!cut) throw new Error('背景を消していない写真は測れません');
-  if (cut.width !== base.width || cut.height !== base.height) { const c = document.createElement('canvas'); c.width = base.width; c.height = base.height; c.getContext('2d').drawImage(cut, 0, 0, c.width, c.height); cut = c; }
-  let mk = await findMarker(im, base.width);
+  let base = toCanvas(im, 1e5), cut = document.createElement('canvas');
+  cut.width = base.width; cut.height = base.height; cut.getContext('2d').drawImage(await loadImg(it.cut), 0, 0, cut.width, cut.height);
+  let mk = await findMarker(im, base.width).catch(e => { console.warn(e); return null; });
+  if (!mk && ask) { const a = await askQuad(im, pref.get('ref', 'a4') in REFS ? pref.get('ref', 'a4') : 'a4'); if (!a) return null; mk = refOn(a, base); }
   if (!mk) throw new Error('写真の中にマーカーが見つかりません');
   ({ base, cut, mk } = applyMarker(base, cut, mk));
   if (it.cat === 'bottoms') { const deg = bottomsTurn(cut); if (deg) { base = rotateCanvas(base, deg); cut = rotateCanvas(cut, deg); } }
   const fin = await finalize(cloneCanvas(cut), mk.cmPerPx);
-  const ml = mainLen(fin.m, fin.real, it.cat);
-  return { orig: await toBlob(base, 'image/webp', 0.9), cut: await toBlob(cut), img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real, cmPerPx: mk.cmPerPx, mlen: ml, len: Math.round(ml * 2) / 2 };
+  return { orig: await toBlob(base, 'image/webp', 0.9), cut: await toBlob(cut), img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real, cmPerPx: mk.cmPerPx };
 }
 
-async function processFile(file, useBg, onProg, cat) {
+// 登録の前に、写真ごとに大きさの基準を決める（背景を消す処理より先に、まとめて聞く）
+async function prepare(file, ref) {
   const im = await loadImg(file);
-  let base = toCanvas(im, 1280);
-  let mk = null;
-  try { mk = await findMarker(im, base.width); } catch (e) { console.warn(e); }
-  let cut = null;
+  if (await findMarker(im, 1280).catch(e => { console.warn(e); return null; })) return { marker: true };
+  return ref in REFS ? { ask: await askQuad(im, ref) } : {};
+}
+async function processFile(file, useBg, onProg, cat, pre) {
+  const im = await loadImg(file);
+  let base = toCanvas(im, 1280), cut = null, warn = '';
+  let mk = pre.marker ? await findMarker(im, base.width) : pre.ask ? refOn(pre.ask, base) : null;
   if (useBg) {
     try { cut = await autoCut(base, onProg); }
-    catch (e) { console.warn(e); toast('背景を消せなかったので、元の写真で登録します'); }
+    catch (e) { console.warn(e); warn = '背景を消せなかったので、元の写真で登録しました'; }
   } else if (hasAlpha(base)) cut = cloneCanvas(base); // すでに背景が透明な画像
-  if (cut && mk) ({ base, cut, mk } = applyMarker(base, cut, mk));
+  let cmPerPx = 0;
+  if (mk && !cut) warn ||= '背景を消していないので、サイズは測れていません';
+  else if (mk) {
+    try { ({ base, cut, mk } = applyMarker(base, cut, mk)); cmPerPx = mk.cmPerPx; }
+    catch (e) { console.warn(e); warn = e.message; }
+  }
   // ズボンが横向き・逆さまなら、自動で縦に直す
   if (cut && cat === 'bottoms') {
     const deg = bottomsTurn(cut);
     if (deg) { base = rotateCanvas(base, deg); cut = rotateCanvas(cut, deg); }
   }
-  if (mk && !cut) toast('マーカーで測るには、背景を消して登録してください');
-  else if (mk?.tilt) toast('かなり斜めから撮っているため、寸法の誤差が大きいかもしれません');
-  const cmPerPx = cut && mk ? mk.cmPerPx : 0;
   const fin = await finalize(cut || base, cmPerPx);
-  return { ...fin, cmPerPx, orig: await toBlob(base, 'image/webp', 0.9), cut: cut ? await toBlob(cut) : null };
+  return { ...fin, cmPerPx, warn, orig: await toBlob(base, 'image/webp', 0.9), cut: cut ? await toBlob(cut) : null };
 }
 
 // ---------- 画面切り替え ----------
@@ -617,7 +793,8 @@ function openAdd() {
   openSheet(`${head('服を追加')}
     <div class="field"><span class="lb">種類</span>${radio('cat', cat)}</div>
     <div class="field"><span class="lb">季節（選ばなければ通年）</span>${toggles('seasons', SEASONS, [])}</div>
-    <p class="note field">サイズも測るときは、印刷した計測マーカーを服の横に置いて真上から撮ってください（設定画面から印刷できます）。</p>
+    <div class="field"><span class="lb">一緒に写した物（サイズを測るため）</span><div class="chips" data-group="ref" data-single>${[...Object.entries(REFS).map(([k, r]) => [k, r.name]), ['none', '測らない']].map(([k, n]) => `<button type="button" class="chip" data-val="${k}" aria-pressed="${pref.get('ref', 'a4') === k}">${n}</button>`).join('')}</div>
+      <p class="note" style="margin:0">服と同じ床に、重ならないように並べて置きます。少し斜めから撮っても、傾きは自動で直します。</p></div>
     <label class="check field"><input type="checkbox" id="addBg" ${pref.get('bg', true) ? 'checked' : ''}> 背景を自動で消す</label>
     <div class="btns">
       <label class="btn pri" style="display:grid;place-items:center">カメラで撮る<input type="file" accept="image/*" capture="environment" id="addCam" hidden></label>
@@ -631,11 +808,16 @@ async function addFiles(files) {
   if (!files.length || adding) return;
   adding = true;
   const cat = groupVals('cat')[0] || 'tops', seasons = groupVals('seasons'), useBg = $('#addBg').checked;
-  pref.set('bg', useBg);
+  const ref = groupVals('ref')[0] || 'none';
+  pref.set('bg', useBg); pref.set('ref', ref);
   $('#addStat').hidden = false;
   for (const b of $$('.btns .btn', sheet)) b.style.pointerEvents = 'none';
   const msg = $('#addMsg'), bar = $('#addBar');
-  const added = [];
+  const added = [], pres = []; let warn = '';
+  for (let n = 0; n < files.length; n++) {
+    msg.textContent = `${files.length}枚中${n + 1}枚目のサイズの基準を探しています…`;
+    try { pres.push(await prepare(files[n], ref)); } catch (e) { console.warn(e); pres.push({}); }
+  }
   for (let n = 0; n < files.length; n++) {
     msg.textContent = `${files.length}枚中${n + 1}枚目を処理中…`;
     bar.style.width = (n / files.length * 100) + '%';
@@ -643,8 +825,9 @@ async function addFiles(files) {
       const r = await processFile(files[n], useBg, (k, cur, tot) => {
         if (String(k).startsWith('fetch') && tot) msg.textContent = `AIモデルを読み込み中… ${Math.round(cur / tot * 100)}%`;
         else if (String(k).startsWith('compute')) msg.textContent = `${files.length}枚中${n + 1}枚目の背景を消しています…`;
-      }, cat);
-      const it = { id: uid(), name: '', cat, seasons, colors: r.colors, memo: '', created: Date.now() + n, worn: [], len: r.real ? Math.round(mainLen(r.m, r.real, cat) * 2) / 2 : 0, mlen: r.real ? mainLen(r.m, r.real, cat) : 0, m: r.m, real: r.real, cmPerPx: r.cmPerPx, img: r.img, thumb: r.thumb, orig: r.orig, cut: r.cut };
+      }, cat, pres[n]);
+      if (r.warn) warn = r.warn;
+      const it = { id: uid(), name: '', cat, seasons, colors: r.colors, memo: '', created: Date.now() + n, worn: [], len: 0, m: r.m, real: r.real, cmPerPx: r.cmPerPx, img: r.img, thumb: r.thumb, orig: r.orig, cut: r.cut };
       await put('items', it);
       items.push(it); added.push(it);
     } catch (e) {
@@ -654,8 +837,9 @@ async function addFiles(files) {
   adding = false;
   bar.style.width = '100%';
   render();
-  if (added.length === 1) openEdit(added[0].id);
-  else { closeSheet(); if (added.length) toast(`${added.length}着を登録しました`); }
+  const un = ref === 'none' ? 0 : added.filter(i => !i.real).length;
+  if (added.length === 1) { openEdit(added[0].id); if (warn || un) toast(warn || 'サイズは測っていません（形からの推定です）'); }
+  else { closeSheet(); if (added.length) toast(`${added.length}着を登録しました${un ? `（${un}着はサイズを測れていません）` : ''}`); }
 }
 
 // ---------- 写真の向き ----------
@@ -677,7 +861,6 @@ async function rotateItem(it, deg) {
   if (it.cut) v.cut = await toBlob(main);
   const fin = await finalize(cloneCanvas(main), it.cmPerPx || 0);
   Object.assign(v, { img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real });
-  if (fin.real) { const ml = mainLen(fin.m, fin.real, it.cat); if (!it.len || Math.abs(it.len - (it.mlen || 0)) < 0.6) v.len = Math.round(ml * 2) / 2; v.mlen = ml; }
   return v;
 }
 
@@ -689,7 +872,8 @@ const SIZE_OPTS = {
   shoes: [['小さめ', 0.93], ['普通', 1], ['大きめ', 1.07]],
   acc: [['小さめ', 0.7], ['普通', 1], ['大きめ', 1.4]],
 };
-const sizeChips = (cat, len, m) => `<div class="chips" data-group="size" data-single style="flex-wrap:wrap"><button type="button" class="chip" data-val="" aria-pressed="${!len}">自動（約${Math.round(autoLen(m, cat))}cm）</button>${SIZE_OPTS[cat].map(([n, f]) => { const v = Math.round(DEF_LEN[cat] * f * 2) / 2; return `<button type="button" class="chip" data-val="${v}" aria-pressed="${!!len && Math.abs(v - len) < 0.6}">${n}</button>`; }).join('')}</div>`;
+const autoOf = (it, cat) => (it.real && mainLen(it.m, it.real, cat)) || autoLen(it.m, cat);
+const sizeChips = (cat, len, it) => `<div class="chips" data-group="size" data-single style="flex-wrap:wrap"><button type="button" class="chip" data-val="" aria-pressed="${!len}">${it.real ? '測った丈' : '自動'}（約${Math.round(autoOf(it, cat))}cm）</button>${SIZE_OPTS[cat].map(([n, f]) => { const v = Math.round(DEF_LEN[cat] * f * 2) / 2; return `<button type="button" class="chip" data-val="${v}" aria-pressed="${!!len && Math.abs(v - len) < 0.6}">${n}</button>`; }).join('')}</div>`;
 // 服の編集
 function openEdit(id) {
   const it = byId(id); if (!it) return;
@@ -705,7 +889,7 @@ function openEdit(id) {
     <div class="field"><span class="lb">種類</span>${radio('cat', it.cat)}</div>
     <div class="field"><span class="lb">色（自動判定。違えば直してください）</span>${colorToggles(it.colors || [])}</div>
     <div class="field"><span class="lb">季節（選ばなければ通年）</span>${toggles('seasons', SEASONS, it.seasons || [])}</div>
-    <div class="field"><span class="lb">丈・大きさ（コーデ画面で使います）</span>${it.real ? `<p class="measured">マーカーで測った寸法：${dimsText(it)}</p>` : ''}${it.orig && it.cut ? `<button type="button" class="btn field" id="eRemeasure" style="width:100%">マーカーで測り直す</button>` : ''}<div id="eSizeBox" ${it.real ? 'hidden' : ''}>${sizeChips(it.cat, it.len, it.m)}</div>
+    <div class="field"><span class="lb">丈・大きさ（コーデ画面で使います）</span>${it.real ? `<p class="measured">測った寸法：${dimsText(it)}</p>` : ''}${it.orig && it.cut ? `<div class="btns field"><button type="button" class="btn" id="eRemeasure">${it.real ? '測り直す' : '写真の紙などで測る'}</button>${it.real ? '<button type="button" class="btn" id="eUnmeasure">測った寸法を消す</button>' : ''}</div>` : ''}<div id="eSizeBox">${sizeChips(it.cat, it.len, it)}</div>
       <details class="note"><summary>cmで細かく指定する</summary>
         <input type="number" inputmode="decimal" id="eLen" min="1" max="300" step="0.5" value="${it.len || ''}" placeholder="例 ${DEF_LEN[it.cat]}" style="margin-top:6px">
         <p>トップス・アウターは着丈（襟の付け根から裾）、ボトムスは総丈、靴はサイズ。</p></details></div>
@@ -717,7 +901,7 @@ function openEdit(id) {
   let shownCat = it.cat;
   $('[data-group=cat]', sheet).addEventListener('click', () => setTimeout(() => {
     const c = groupVals('cat')[0] || it.cat; if (c === shownCat) return;
-    shownCat = c; $('#eLen').value = c === it.cat ? it.len || '' : ''; $('#eLen').placeholder = '例 ' + DEF_LEN[c]; $('#eSizeBox').innerHTML = sizeChips(c, Number($('#eLen').value), it.m);
+    shownCat = c; $('#eLen').value = c === it.cat ? it.len || '' : ''; $('#eLen').placeholder = '例 ' + DEF_LEN[c]; $('#eSizeBox').innerHTML = sizeChips(c, Number($('#eLen').value), it);
   }));
   const collect = () => ({ ...it, name: $('#eName').value.trim(), cat: groupVals('cat')[0] || it.cat, colors: groupVals('colors'), seasons: groupVals('seasons'), memo: $('#eMemo').value, len: Number($('#eLen').value) || 0 });
   // 向きの変更は保存するときにまとめて画像へ反映する（それまではプレビューだけ回す）
@@ -731,21 +915,24 @@ function openEdit(id) {
     const d = rotDeg();
     if (d % 360) {
       toast('向きを変えています…');
-      Object.assign(v, await rotateItem(it, d));
+      Object.assign(v, await rotateItem({ ...it, cmPerPx: v.cmPerPx }, d));
       dropUrls(it.id); quarter = 0; $('#rotF').value = 0;
     }
     await put('items', v); Object.assign(it, v); render();
   };
   $('#eCut').onclick = async () => { await save(collect()); openCutout(it.id); };
   if ($('#eRemeasure')) $('#eRemeasure').onclick = async e => {
-    const b = e.currentTarget; b.disabled = true; b.textContent = '測り直しています…';
+    const b = e.currentTarget, label = b.textContent; b.disabled = true; b.textContent = '測っています…';
+    const back = () => { b.disabled = false; b.textContent = label; };
     try {
       await save(collect());
-      const v = await remeasure(it);
+      const v = await remeasure(it, true);
+      if (!v) return back();
       await put('items', { ...it, ...v }); Object.assign(it, v); dropUrls(it.id); render();
-      toast('測り直しました'); openEdit(it.id);
-    } catch (err) { console.warn(err); toast(err.message || '測り直せませんでした'); b.disabled = false; b.textContent = 'マーカーで測り直す'; }
+      openEdit(it.id); toast(it.len ? `測りました。コーデでは手で選んだ丈（${it.len}cm）を使います` : '測りました');
+    } catch (err) { console.warn(err); toast(err.message || '測れませんでした'); back(); }
   };
+  if ($('#eUnmeasure')) $('#eUnmeasure').onclick = async () => { await save({ ...collect(), real: null, cmPerPx: 0 }); openEdit(it.id); toast('測った寸法を消しました。形からの推定に戻ります'); };
   $('#eSave').onclick = async () => { await save(collect()); closeSheet(); toast('保存しました'); };
   $('#eWear').onclick = async () => { const v = collect(); if (v.worn.at(-1) !== today()) v.worn = [...v.worn, today()]; await save(v); closeSheet(); toast('今日着た服として記録しました'); };
   $('#eCoord').onclick = async () => { await save(collect()); coord.sel[it.cat] = it.id; pref.set('sel', coord.sel); closeSheet(); show('coord'); };
@@ -850,7 +1037,6 @@ async function openCutout(id) {
     e.currentTarget.disabled = true;
     const fin = await finalize(cv, it.cmPerPx || 0);
     const v = { ...it, orig: origBlob, cut: await toBlob(cv), img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real };
-    if (fin.real) { const ml = mainLen(fin.m, fin.real, it.cat); if (!it.len || Math.abs(it.len - (it.mlen || 0)) < 0.6) v.len = Math.round(ml * 2) / 2; v.mlen = ml; }
     await put('items', v); dropUrls(it.id); Object.assign(it, v);
     render(); toast('切り抜きを保存しました'); leave();
   };
@@ -1194,7 +1380,7 @@ $('#remeasureAll').onclick = async e => {
     try { const v = await remeasure(list[n]); Object.assign(list[n], v); dropUrls(list[n].id); await put('items', list[n]); ok++; } catch (err) { console.warn(err); }
   }
   b.disabled = false; b.textContent = 'マーカーが写っている服をすべて測り直す';
-  render(); toast(`${ok}着を測り直しました（マーカーが見つからなかった服はそのままです）`);
+  render(); toast(`${ok}着を測り直しました（マーカーが写っていない服はそのままです）`);
 };
 $('#import').onchange = e => { const fl = e.target.files[0]; if (fl) importAll(fl); e.target.value = ''; };
 $('#wipe').onclick = async e => {
@@ -1214,6 +1400,8 @@ document.addEventListener('keydown', e => {
 async function load() { [items, outfits] = await Promise.all([getAll('items'), getAll('outfits')]); migrate(); }
 // 以前の版で登録した服に、服本体の範囲と中心の情報を足す
 async function migrate() {
+  // 以前は測った丈も len に入れていた。手で入れた値だけを残す
+  for (const it of items) if ('mlen' in it) { if (it.real && Math.abs((it.len || 0) - (it.mlen || 0)) < 0.6) it.len = 0; delete it.mlen; await put('items', it).catch(console.warn); }
   const old = items.filter(i => i.m?.v !== 5);
   for (const it of old) {
     try {
@@ -1228,7 +1416,6 @@ async function migrate() {
       cleanAlpha(c);
       const fin = await finalize(c, it.real ? it.real.w / c.width : 0);
       Object.assign(it, { img: fin.img, thumb: fin.thumb, m: fin.m, real: fin.real });
-      if (fin.real) it.mlen = mainLen(fin.m, fin.real, it.cat);
       dropUrls(it.id); await put('items', it);
     } catch (e) { console.warn(e); }
   }
